@@ -19,7 +19,7 @@ import time
 import numpy as np
 from scipy.signal import butter, resample_poly, sosfiltfilt
 
-from . import closed, config, corpus, detect, material, proof, selftest, trials
+from . import closed, config, corpus, detect, material, proof, report, rig, selftest, trials
 from .pool import run_all
 from .signals import SR, active_level, db, frame_power, no_rumble, undb
 
@@ -147,7 +147,7 @@ def _recorded(folder, run, part, other):
     """`other` is the recording with the same speech, as trials.same_speech() gives it."""
     beside = trials.recorded_level(*other) if other else None
     case = trials.rig_case(folder, run, part)
-    return _outside(f"rig-{run['variant']}", f"{folder.parent.name}/{part}", case, beside)
+    return _outside(f"rig-{run['variant']}", trials.piece_name(run, part), case, beside)
 
 
 def limits():
@@ -189,8 +189,10 @@ def levels(ranges):
     for p, kind in config.limits()["ranges"].items():
         if kind["events_may_be_real"]:
             mine = [r for r in ranges if r["profile"] == p]
-            untouched, softer = ({r["piece"]: r[k] for r in mine} for k in ("level_db", "softer_db"))
+            untouched, softer = (trials.by_piece((r["piece"], r[k]) for r in mine) for k in ("level_db", "softer_db"))
             out[p] = trials.level_of_all(untouched, softer, kind)
+            if out[p]["pieces"] != (planned := len(selftest.cases(SPLIT))):
+                raise closed.ProofError(f"{p} has {out[p]['pieces']} pieces, and {planned} are planned")
     return out
 
 
@@ -208,17 +210,61 @@ def calibration(workers=None):
     return limits_from(rows, damaged), rows
 
 
-def check(recordings, workers=None):
-    """`recordings` are [(folder, run.json)] of every speaker with both variants of Mumble."""
-    if any(a["result"] != "pass" for a in closed.declared(SPLIT)["attempts"]):
-        raise closed.ProofError(f"the check failed. {proof.DROPPED}")
-    instrument, lim = closed.instrument(), limits()
-    if not lim or set(lim) != {*MARGIN, *STORED, "noise_dbfs", "hum_dbfs"}:
-        raise closed.ProofError(f"{PATH.name} has no limits yet. They come before the first measurement")
-    if (now := limits_sha256(lim)) != (then := closed.next_list()["collection_limits_sha256"]):
-        raise closed.ProofError(f"the limits in {PATH.name} are {now}, and the freeze declares {then}")
-    closed.allow(SPLIT)
-    proof.check_recordings(recordings, SPLIT)
+def check(root, workers=None):
+    """The second check, once. `root` has the recordings of every speaker with both variants of Mumble.
+
+    Its start is in config/check-2.json before any sound is opened, and every verdict closes it, also a pass. After a
+    stop without a verdict it only goes on with the same recordings and the same instrument.
+    """
+    with closed.locked(SPLIT):
+        d = closed.declared(SPLIT)
+        if known := next((a["result"] for a in d["attempts"] if a["result"]), None):
+            raise closed.ProofError(
+                f"this check was given already: {known}. There is one, and no other. "
+                + ("" if known == "pass" else proof.DROPPED)
+            )
+        lim = limits()
+        if not lim or set(lim) != {*MARGIN, *STORED, "noise_dbfs", "hum_dbfs"}:
+            raise closed.ProofError(f"{PATH.name} has no limits yet. They come before the first measurement")
+        if (now := limits_sha256(lim)) != (then := closed.next_list()["collection_limits_sha256"]):
+            raise closed.ProofError(f"the limits in {PATH.name} are {now}, and the freeze declares {then}")
+        closed.allow(SPLIT)
+        found, _ = rig.listed(root, SPLIT)
+        proof.require_planned(found, SPLIT)
+        same = {"instrument": closed.instrument(), "limits_sha256": now}
+        a = _attempt(d, same | {"recordings_sha256": proof.recordings_sha256(found)})
+        try:
+            found, _ = rig.session(root, SPLIT, workers)
+            proof.check_recordings(found, SPLIT)
+            r = report.rounded(_measured(found, lim, workers))
+            if (closed.instrument(), proof.recordings_sha256(found)) != (a["instrument"], a["recordings_sha256"]):
+                raise closed.ProofError("the harness or the recordings were changed during the check")
+        except BaseException as e:
+            closed.log(d, a, f"stopped without a verdict, {type(e).__name__}: {e}")
+            raise
+        a |= {k: r[k] for k in ("result", "outside", "beyond", "stored_otherwise", "medians", "level")}
+        closed.log(d, a, "ended")  # before anybody sees it
+        return r | {k: a[k] for k in ("commit", *same, "recordings_sha256")} | {"limits": lim}
+
+
+def _attempt(d, what):
+    """The attempt that was stopped without a verdict, or a new one. It is written at once."""
+    if not d["attempts"]:
+        a = {"attempt": 1, "result": None, "on": time.strftime("%Y-%m-%d"), "commit": proof.commit(), **what, "log": []}
+        d["attempts"].append(a)
+        closed.log(d, a, f"started with {a['commit']}")
+        return a
+    a = d["attempts"][-1]
+    if other := [k for k in what if a[k] != what[k]]:
+        raise closed.ProofError(
+            f"a check was started and has no verdict yet. It only goes on as it began, and these are others now: "
+            f"{', '.join(other)}. Put them back"
+        )
+    closed.log(d, a, f"continued with {proof.commit()}")
+    return a
+
+
+def _measured(recordings, lim, workers):
     who, same = selftest.cases(SPLIT), trials.same_speech(recordings)
     halves = [(f, r, part, same[f, part]) for f, r in recordings for part in range(trials.parts(r))]
     sounds = run_all(_sound, [(SPLIT, *w) for w in who], workers, "sound of the new speakers")
@@ -226,22 +272,8 @@ def check(recordings, workers=None):
     ranges += run_all(_recorded, halves, workers, "ranges in recordings")
     bad = {r["piece"]: b for r in sounds if (b := beyond(r, lim))}
     outside = {p: sum(bool(r["outside"]) for r in ranges if r["profile"] == p) for p in config.limits()["ranges"]}
-    stored, middle = stored_otherwise(sounds, lim)
-    level = levels(ranges)
+    (stored, middle), level = stored_otherwise(sounds, lim), levels(ranges)
     heard = all(x["ok"] and x["softer_is_seen"] for x in level.values())
     good = not bad and not stored and max(outside.values()) <= OUTSIDE and heard
-    if closed.instrument() != instrument:
-        raise closed.ProofError("the harness was changed during the check, so nobody knows whose outcome this is")
-    return {"result": "pass" if good else "fail", "instrument": instrument, "limits_sha256": now,
-            "recordings_sha256": proof.recordings_sha256(recordings), "limits": lim, "beyond": bad, "outside": outside,
-            "stored_otherwise": stored, "medians": middle, "level": level,
-            "sound": sounds, "ranges": ranges}  # fmt: skip
-
-
-def write_down(r, commit):
-    """Every outcome stays in config/check-2.json. After one that failed there is no other."""
-    d = closed.declared(SPLIT)
-    kept = ("result", "instrument", "limits_sha256", "recordings_sha256", "outside", "beyond", "stored_otherwise")
-    a = {"attempt": len(d["attempts"]) + 1, "on": time.strftime("%Y-%m-%d"), "commit": commit}
-    d["attempts"].append(a | {k: r[k] for k in (*kept, "medians", "level")})
-    closed.save(d)
+    return {"result": "pass" if good else "fail", "beyond": bad, "outside": outside, "stored_otherwise": stored,
+            "medians": middle, "level": level, "sound": sounds, "ranges": ranges}  # fmt: skip

@@ -122,7 +122,7 @@ def _rig_trials(folder, run, part, other, names):
     speakers = {c["speaker"] for c in trials.part_clips(run, part)}
     if len(speakers) != 1:
         raise RigError(f"{folder}, part {part}: a trial counts for one speaker, but this part has {sorted(speakers)}")
-    who = {"profile": profile, "unit": speakers.pop()}
+    who = {"profile": profile, "unit": speakers.pop(), "piece": trials.piece_name(run, part)}
     key = (folder.parent.name, part)
     beside = trials.recorded_level(*other) if other and trials.NEED_THE_SAME_SPEECH & set(names) else None
     context = lim["detectors"], lim["ranges"][profile], m, beside
@@ -289,11 +289,10 @@ def levels(results):
     for r in results:
         if r["profile"] not in trials.OFFLINE and r["fault"] in ("none", trials.LOSS_EVERYWHERE):
             db = r["evidence"]["level_db"] if isinstance(r.get("evidence"), dict) else None
-            name = "/".join(map(str, r["key"]))
-            found.setdefault(r["profile"], {}).setdefault(r["fault"], {})[name] = db
+            found.setdefault(r["profile"], {}).setdefault(r["fault"], []).append((r["piece"], db))
     ranges = limits()["ranges"]
     return {
-        p: trials.level_of_all(x.get("none", {}), x.get(trials.LOSS_EVERYWHERE, {}), ranges[p])
+        p: trials.level_of_all(*(trials.by_piece(x.get(f, ())) for f in ("none", trials.LOSS_EVERYWHERE)), ranges[p])
         for p, x in found.items()
     }
 

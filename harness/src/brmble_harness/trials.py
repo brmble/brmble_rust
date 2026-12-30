@@ -182,6 +182,19 @@ LOSS_EVERYWHERE = "quiet_4db"  # planted in every piece of both variants, it pro
 CLICK_S = 0.005  # a click this near to a skip belongs to it. The next packet is 10 ms away
 
 
+def piece_name(run, part):
+    """A piece of a recording by what was planned: two sessions may have folders with the same name."""
+    return f"{run['variant']} {run['seed']} r{run['repeat']}/{part}"
+
+
+def by_piece(rows):
+    """{piece: dB} of [(piece, dB)]. A name that is there twice would hide a piece from the median."""
+    rows = list(rows)
+    if len(out := dict(rows)) != len(rows):
+        raise rig.RigError(f"{len(rows)} pieces have only {len(out)} names, so nobody knows what their median says")
+    return out
+
+
 def level_of_all(untouched, softer, kind):
     """The level of all pieces of one profile together: their median has to be within the range of a piece.
 

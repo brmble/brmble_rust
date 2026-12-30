@@ -23,12 +23,14 @@ NEXT = ("rehearsal-3", "rehearsal-4", "rehearsal-5")
 REHEARSALS = ("rehearsal", *NEXT)
 ONCE = ("proof", *REHEARSALS)  # splits that are used once, each by one command
 COUNTED = "false_alarms"  # the split of that count. It starts with other sentences of the evaluation speakers
-COMMANDS = {"proof": "harness proof", COUNTED: "harness false-alarms"} | dict.fromkeys(REHEARSALS, "harness rehearsal")
 # Speakers of SLR83 to look at that collection with. They open after the freeze and the count. What came out is in
 # config/check.json and config/check-2.json. The first check failed. The owner agreed to a second one on 2026-12-30,
 # once, with speakers that were not used.
 CHECK = "check-2"
 CHECKS = ("check", CHECK)
+COMMANDS = {"proof": "harness proof", COUNTED: "harness false-alarms", CHECK: "harness collection"} | dict.fromkeys(
+    REHEARSALS, "harness rehearsal"
+)
 COUNT = "false_alarms_now"  # in limits.json: the count that is held against the frozen `false_alarms`
 NOT_PASSED = "not passed"  # only a rehearsal can end like this: the owner chooses
 VERDICTS = ("pass", "fail", NOT_PASSED)

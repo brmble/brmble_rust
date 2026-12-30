@@ -66,6 +66,7 @@ def without_audio(missed=(), jobs_done=None):
             profile = job[1] if offline else f"rig-{job[1]['variant']}"
             unit = job[2] if offline else trials.part_clips(job[1], job[2])[0]["speaker"]
             rows = [{"profile": profile, "unit": unit, "fault": x, "key": (str(n), 0), "marks": [],
+                     "piece": str(n),
                      "evidence": {"level_db": 1.4 if x == trials.LOSS_EVERYWHERE else 5.4},
                      "found": (x in trials.CONTROLS) == ((label, n) in missed)} for x in job[-1]]  # fmt: skip
             counts = dict.fromkeys(calibrate.KINDS, 0)
@@ -95,7 +96,8 @@ def result(status="pass"):
     mixed = {p: 256 if p.startswith("rig-") else 64 for p in selftest.profiles(True)}
     rows = [{"profile": p, "fault": f, "trials": n - 1, "skipped": 1} for p, mixes in mixed.items()
             for f, n in (dict.fromkeys(faults.FAULTS, 512) | dict.fromkeys(trials.TALKERS, mixes)).items()]  # fmt: skip
-    return {"status": status, "gates": gates, "faults": rows, "scored": mixed}
+    levels = {p: {"pieces": 512} for p in mixed if p.startswith("rig-")}
+    return {"status": status, "gates": gates, "faults": rows, "scored": mixed, "levels": levels}
 
 
 FIRST = closed.NEXT[0]
@@ -590,7 +592,8 @@ def rehearsal_result(missed=(), failed=(), skipped=0):
         gates.append({"id": name, "profile": p, "decides": p in selftest.DECIDING, "state": state, "repro": [],
                       "pass": state == "passed", "value": "1/2", "limit": 1})  # fmt: skip
     scored = {p: n for p, (*_, n) in planned.items()}
-    return {"status": selftest.FEW, "gates": gates, "faults": rows, "scored": scored}
+    levels = {p: {"pieces": n} for p, (n, *_) in planned.items() if p.startswith("rig-")}
+    return {"status": selftest.FEW, "gates": gates, "faults": rows, "scored": scored, "levels": levels}
 
 
 TUNED, OURS = selftest.DECIDING
@@ -649,6 +652,14 @@ def test_the_rehearsal_must_be_the_declared_one(unrehearsed, monkeypatch, capsys
     with pytest.raises(proof.ProofError, match="trials"):
         unrehearsed[1](session=recorded(FIRST), test=rehearsal_result(skipped=0) | {"faults": []})
         proof.run(FIRST)
+
+
+def test_the_median_of_the_level_needs_every_planned_piece():
+    r = rehearsal_result()
+    proof.check_result(r, FIRST)
+    r["levels"][TUNED]["pieces"] -= 1
+    with pytest.raises(proof.ProofError, match="median of the level is not over the planned pieces"):
+        proof.check_result(r, FIRST)
 
 
 def test_every_rehearsal_has_its_own_speakers_and_120_pieces():
@@ -754,6 +765,7 @@ def test_a_count_without_every_codec_and_detector_is_no_count(ready, capsys):
         [{"result": "fail"}],
         [{"result": "fail"}, {}],  # not again until it passes
         [{"instrument": "another"}],
+        [{"result": None}],  # stopped halfway
         [{"limits_sha256": "of other limits"}],
     ],
 )

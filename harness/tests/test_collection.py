@@ -172,6 +172,14 @@ def agreed(monkeypatch, tmp_path, lim, declare=True):
     right = hashlib.sha256(json.dumps(lim, sort_keys=True).encode()).hexdigest()
     d["collection_limits_sha256"] = right if declare is True else declare
     closed.path(closed.NEXT[0]).write_text(json.dumps(d))
+    monkeypatch.setenv("BRMBLE_HARNESS_DATA", str(tmp_path / "data"))  # the lock lies there
+    monkeypatch.setattr(proof, "commit", lambda: "abc")
+
+
+def given(monkeypatch, made, opened=None):
+    """These recordings lie in the folder. `opened` notes when their sound is opened."""
+    monkeypatch.setattr(rig, "listed", lambda root, split: (made, {}))
+    monkeypatch.setattr(rig, "session", lambda root, split, workers: (opened and opened(), (made, {}))[1])
 
 
 def planned(tmp_path, monkeypatch):
@@ -258,48 +266,138 @@ def test_after_the_freeze_they_are_open_and_the_lists_are_not(monkeypatch, tmp_p
 def test_the_check_needs_limits_and_all_recordings(monkeypatch, tmp_path):
     frozen(monkeypatch, tmp_path, True)
     monkeypatch.setattr(collection, "run_all", lambda *a: pytest.fail("something was measured"))
+    given(monkeypatch, [], lambda: pytest.fail("sound was opened"))
     agreed(monkeypatch, tmp_path, None)
     with pytest.raises(closed.ProofError, match="no limits yet"):
-        collection.check([])
+        collection.check("root")
     lim = dict.fromkeys(LIMITS, 0)
     for other in (None, "of other limits"):
         agreed(monkeypatch, tmp_path, lim, declare=other)
         with pytest.raises(closed.ProofError, match="the freeze declares"):
-            collection.check([])
+            collection.check("root")
     agreed(monkeypatch, tmp_path, lim)
     with pytest.raises(closed.ProofError, match="missing recordings"):
-        collection.check([])
+        collection.check("root")
     agreed(monkeypatch, tmp_path, {k: v for k, v in lim.items() if k != "hum_dbfs"})
     with pytest.raises(closed.ProofError, match="no limits yet"):
-        collection.check([])
+        collection.check("root")
 
 
-def test_after_a_check_that_failed_there_is_no_other(monkeypatch, tmp_path):
+def begun(monkeypatch, tmp_path, result="pass"):
+    """Everything is ready for the check. Returns (the recordings, a list that notes what was measured)."""
     frozen(monkeypatch, tmp_path, True)
-    monkeypatch.setattr(collection, "run_all", lambda *a: pytest.fail("something was measured"))
     agreed(monkeypatch, tmp_path, dict.fromkeys(LIMITS, 0))
-    closed.save(closed.declared(CHECK) | {"attempts": [{"result": "fail"}], "owner_decision": "2027-01-02: again"})
-    with pytest.raises(closed.ProofError, match="no third check"):
-        collection.check(planned(tmp_path, monkeypatch))
+    made, measured = planned(tmp_path, monkeypatch), []
+    given(monkeypatch, made)
+    kept = dict.fromkeys(("outside", "beyond", "stored_otherwise", "medians", "level"), {})
+
+    def measure(*a):
+        measured.append(a)
+        if isinstance(result, BaseException) and len(measured) == 1:
+            raise result
+        return kept | {"result": result if isinstance(result, str) else "pass", "sound": ["not in the repository"]}
+
+    monkeypatch.setattr(collection, "_measured", measure)
+    return made, measured
 
 
-@pytest.mark.parametrize("what", ["one twice, one missing", "one twice", "another variant twice", "another speech"])
-def test_the_check_takes_the_planned_recordings_and_no_others(monkeypatch, tmp_path, what):
-    frozen(monkeypatch, tmp_path, True)
-    monkeypatch.setattr(collection, "run_all", lambda *a: pytest.fail("something was measured"))
-    agreed(monkeypatch, tmp_path, dict.fromkeys(LIMITS, 0))
-    made = planned(tmp_path, monkeypatch)
-    again = (tmp_path / "again" / "try1", made[0][1])
-    if what == "one twice, one missing":  # as many as planned
-        made = [again, *made[:1], *made[2:]]
-    elif what == "one twice":
-        made.append(again)
-    elif what == "another variant twice":
-        made[-1] = (made[-1][0], made[-1][1] | {"variant": "tuned"})
-    else:
-        made[0] = (made[0][0], made[0][1] | {"material_sha256": "of other speech"})
-    with pytest.raises(closed.ProofError, match="missing recordings|not planned|not made as planned"):
-        collection.check(made)
+@pytest.mark.parametrize("result", ["pass", "fail"])
+def test_every_verdict_closes_the_check(monkeypatch, tmp_path, result):
+    made, measured = begun(monkeypatch, tmp_path, result)
+    r = collection.check("root")
+    d = closed.declared(CHECK)
+    (a,) = d["attempts"]
+    assert a["result"] == r["result"] == result and "sound" not in a and "level" in a
+    assert [x["what"] for x in a["log"]] == ["started with abc", "ended"] and all(x["at"] for x in a["log"])
+    assert (a["commit"], a["instrument"], a["recordings_sha256"]) == (
+        "abc", closed.instrument(), proof.recordings_sha256(made))  # fmt: skip
+    closed.save(d | {"owner_decision": "2027-01-02: again"})
+    before = closed.path(CHECK).read_text()
+    with pytest.raises(closed.ProofError, match=f"given already: {result}. There is one, and no other"):
+        collection.check("root")
+    assert len(measured) == 1 and closed.path(CHECK).read_text() == before
+
+
+def test_the_start_is_written_before_any_sound_is_opened(monkeypatch, tmp_path):
+    made, _ = begun(monkeypatch, tmp_path)
+    seen = []
+    given(monkeypatch, made, lambda: seen.append(closed.declared(CHECK)["attempts"][-1]))
+    collection.check("root")
+    ((a,), known) = (
+        seen,
+        {"attempt", "result", "on", "commit", "instrument", "limits_sha256", "recordings_sha256", "log"},
+    )
+    assert set(a) == known and a["result"] is None and all(a[k] for k in known - {"result"})
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt(), MemoryError("full")])
+def test_a_check_that_was_stopped_goes_on_as_it_began(monkeypatch, tmp_path, stop):
+    made, measured = begun(monkeypatch, tmp_path, stop)
+    with pytest.raises(type(stop)):
+        collection.check("root")
+    (a,) = closed.declared(CHECK)["attempts"]
+    assert a["result"] is None and type(stop).__name__ in a["log"][-1]["what"]
+
+    def refused(what):
+        before = closed.path(CHECK).read_text()
+        with pytest.raises(closed.ProofError, match=f"these are others now: {what}. Put them back"):
+            collection.check("root")
+        assert len(measured) == 1 and closed.path(CHECK).read_text() == before
+
+    # Somebody who saw a part of it cannot choose other recordings, and cannot repair anything either.
+    given(monkeypatch, [(made[0][0], made[0][1] | {"recording_sha256": "2"}), *made[1:]])
+    refused("recordings_sha256")
+    given(monkeypatch, made)
+    with monkeypatch.context() as m:
+        m.setattr(closed, "instrument", lambda: "another")
+        refused("instrument")
+    assert collection.check("root")["result"] == "pass"
+    (a,) = closed.declared(CHECK)["attempts"]
+    says = ["started with abc", "stopped without a verdict", "continued with abc", "ended"]
+    assert all(x["what"].startswith(s) for x, s in zip(a["log"], says, strict=True)) and a["result"] == "pass"
+
+
+def test_a_check_that_was_killed_leaves_its_start(monkeypatch, tmp_path):
+    """Nobody could write that it was stopped, and the start is there all the same."""
+    made, measured = begun(monkeypatch, tmp_path)
+    collection._attempt(closed.declared(CHECK), {
+        "instrument": closed.instrument(), "limits_sha256": closed.next_list()["collection_limits_sha256"],
+        "recordings_sha256": "of others"})  # fmt: skip
+    with pytest.raises(closed.ProofError, match="others now: recordings_sha256"):
+        collection.check("root")
+    assert measured == []
+
+
+def test_an_instrument_that_changes_during_the_check_gives_no_verdict(monkeypatch, tmp_path):
+    begun(monkeypatch, tmp_path)
+    names = iter(["one", "two"])
+    monkeypatch.setattr(closed, "instrument", lambda: next(names))
+    with pytest.raises(closed.ProofError, match="were changed during the check"):
+        collection.check("root")
+    assert closed.declared(CHECK)["attempts"][0]["result"] is None
+
+
+def test_two_folders_with_one_name_do_not_hide_a_piece(monkeypatch, tmp_path):
+    """The same folder name under two sessions, each with other speech. Every piece has the name of what was planned."""
+    seen = []
+    monkeypatch.setattr(trials, "rig_case", lambda *a: None)
+    monkeypatch.setattr(collection, "_outside", lambda profile, name, *a: seen.append(name))
+    for seed in ("a.0", "b.0"):
+        run = {"variant": "tuned", "seed": seed, "repeat": 1}
+        collection._recorded(tmp_path / "s" / "same" / "try1", run, 0, None)
+    assert seen == ["tuned a.0 r1/0", "tuned b.0 r1/0"]
+
+
+def test_the_median_is_over_all_planned_pieces(monkeypatch):
+    who = [f"{s}/{n}" for s, n in selftest.cases(CHECK)]
+    rows = [
+        {"profile": p, "piece": n, "level_db": 5.0, "softer_db": 1.0} for p in ("rig-tuned", "rig-default") for n in who
+    ]
+    assert collection.levels(rows)["rig-tuned"]["pieces"] == 60
+    with pytest.raises(closed.ProofError, match="59 pieces, and 60 are planned"):
+        collection.levels(rows[1:])
+    with pytest.raises(rig.RigError, match="60 pieces have only 59 names"):
+        collection.levels([rows[0] | {"piece": rows[1]["piece"]}, *rows[1:]])
 
 
 def test_an_untouched_piece_is_held_against_the_same_ranges_as_in_the_selftest(monkeypatch):
@@ -325,7 +423,7 @@ def test_an_untouched_piece_is_held_against_the_same_ranges_as_in_the_selftest(m
         )
 
     monkeypatch.setattr(trials, "run_alarms", run_alarms)
-    made, run = closed.Path("a/try1"), {"variant": "tuned"}
+    made, run = closed.Path("a/try1"), {"variant": "tuned", "seed": "a.0", "repeat": 1}
     # The level by itself is for all pieces together, but only in recordings.
     assert collection._offline("s", 0, "c") == {"profile": "c", "piece": "s/0", "outside": ["level_change_db"]}
     r = collection._recorded(made, run, 0, ("other", "run", 1))
@@ -334,20 +432,6 @@ def test_an_untouched_piece_is_held_against_the_same_ranges_as_in_the_selftest(m
     assert seen == [pytest.approx(0.2), -1.0, None]
     m["level_change_db"] = None
     assert "level_change_db" in collection._recorded(made, run, 0, ("other", "run", 1))["outside"]
-
-
-def test_every_outcome_is_written_down(monkeypatch, tmp_path):
-    frozen(monkeypatch, tmp_path, True)
-    kept = ("instrument", "limits_sha256", "recordings_sha256", "outside", "beyond", "stored_otherwise", "medians",
-            "level")  # fmt: skip
-    r = dict.fromkeys(kept, "1") | {"sound": ["not in the repository"]}
-    collection.write_down(r | {"result": "fail"}, "abc")
-    d = closed.declared(CHECK)
-    assert d["attempts"][0]["result"] == "fail" and "sound" not in d["attempts"][0]
-    assert d["attempts"][0]["level"] == "1"
-    collection.write_down(r | {"result": "pass"}, "abd")
-    d = closed.declared(CHECK)
-    assert [a["result"] for a in d["attempts"]] == ["fail", "pass"]
 
 
 def test_the_declared_limits_of_the_check_are_those_in_the_repository():
@@ -404,7 +488,14 @@ def test_every_job_can_be_done(monkeypatch, tmp_path, sound):
     monkeypatch.setattr(collection, "run_all", lambda f, jobs, *a: [f(*job) for job in jobs])
     monkeypatch.setattr(collection, "_sound", lambda split, s, n: rows[0] | {"piece": f"{s}/{n}", "noise_dbfs": -1.0})
     made = planned(tmp_path, monkeypatch)
-    r = collection.check(made)
+    given(monkeypatch, made)
+    unused = closed.path(CHECK).read_text()
+
+    def check():
+        closed.path(CHECK).write_text(unused)
+        return collection.check("root")
+
+    r = check()
     assert r["instrument"] == closed.instrument() and r["recordings_sha256"] == proof.recordings_sha256(made)
     assert len(r["sound"]) == 60 and {p: asked.count(p) for p in asked} == dict.fromkeys(r["outside"], 60)
     assert r["beyond"] == {} and r["outside"]["rig-tuned"] == 60 and r["result"] == "fail"
@@ -412,12 +503,12 @@ def test_every_job_can_be_done(monkeypatch, tmp_path, sound):
     for some, want in ((0, "pass"), (1, "pass"), (2, "fail")):
         asked.clear()
         odd = some
-        assert collection.check(made)["result"] == want
+        assert check()["result"] == want
     # The median is part of the check: a loss that is the same everywhere, and one that is planted and not seen.
     odd = 0
     for wrong in ({"level_db": 1.0}, {"softer_db": 3.0}, {"level_db": None}, {"softer_db": None}):
         level = {"level_db": 5.0, "softer_db": 1.0} | wrong
-        assert collection.check(made)["result"] == "fail", wrong
+        assert check()["result"] == "fail", wrong
 
 
 @pytest.mark.parametrize("lost", [0, 4])

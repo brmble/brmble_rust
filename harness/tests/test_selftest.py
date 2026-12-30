@@ -15,6 +15,7 @@ RANGES = {f"rig-{v}": {"level_min_db": 2.4, "level_max_db": 8.0} for v in trials
 def result(profile, fault, speaker, number=0, found=None):
     good = fault not in trials.CONTROLS if found is None else found
     return {"profile": profile, "fault": fault, "unit": speaker, "key": (profile, speaker, number), "found": good,
+            "piece": f"{speaker}/{number}",
             "marks": [], "evidence": {"level_db": 1.4 if fault == trials.LOSS_EVERYWHERE else 5.4}}  # fmt: skip
 
 
@@ -125,7 +126,13 @@ def test_a_loss_in_every_recording_fails_the_median_of_the_level(perfect, profil
     assert len(levels[profile]["outside"]) == 32
     text = report.selftest_md(whole(some, selftest.gates(some["results"], some["clean"], some["drops"], True)) | {
         "levels": levels})  # fmt: skip
-    assert "does not see a loss" in text and f"{profile}: {profile}/p3/1 (1.40 dB)" in text
+    assert "does not see a loss" in text and f"{profile}: p3/1 (1.40 dB)" in text
+
+
+def test_two_pieces_with_one_name_give_no_median(perfect):
+    rows = [r | {"piece": "p0/0"} if r["piece"] == "p0/1" else r for r in perfect["results"]]
+    with pytest.raises(rig.RigError, match="128 pieces have only 127 names"):
+        failed(perfect | {"results": rows})
 
 
 def test_a_recording_without_a_level_counts_against_the_median(perfect):
@@ -192,8 +199,11 @@ def states(data, final=False):
 
 def of_ten_speakers(data):
     """Six pieces each, as calibration has them."""
-    more = [r | {"key": (*r["key"][:2], n)} for r in data["results"] if r["unit"] in SPEAKERS[:10] and r["key"][2] == 0
-            for n in range(6 if r["fault"] in faults.FAULTS else 1)]  # fmt: skip
+    more = []
+    for r in data["results"]:
+        if r["unit"] in SPEAKERS[:10] and r["key"][2] == 0:
+            numbers = range(6 if r["fault"] in faults.FAULTS else 1)
+            more += [r | {"key": (*r["key"][:2], n), "piece": f"{r['unit']}/{n}"} for n in numbers]
     return data | {"results": more}
 
 
