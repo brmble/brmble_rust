@@ -474,7 +474,22 @@ The rule is [the one of the owner](#the-rule-about-a-wrong-place): 360 scenes, s
 
 The report counts the utterances with a changed bit, those that broke off, those that the end of a scene cut off, and those with something left out right before such a last packet. If one of these counts is 0, the proof says nothing about it.
 
-**It has not been run yet.**
+**It passed with seeds 229 to 234** (*measured*, 360 scenes, tried once, with account `526b21e9eea3`). The commit, the seeds and the rule were written down before the start. No scene was without packets.
+
+| What | Utterances | Packets | Missed | Broken off | Wrong place | Of those, louder than -60 dB |
+|---|---|---|---|---|---|---|
+| **All** | 16,025 | 318,483 | **0** | **0** | 16 | **0** |
+| By UDP, format of Mumble 1.5 | 6,408 | 126,649 | 0 | 0 | 9 | 0 |
+| By UDP, format of before | 6,369 | 126,403 | 0 | 0 | 6 | 0 |
+| With a bit that the encryption changed | 1,344 | 29,632 | 0 | 0 | 5 | 0 |
+| The talker left | 3,997 | 18,860 | 0 | 0 | 7 | 0 |
+| Cut off by the end of the scene | 9 | 1,501 | 0 | 0 | 0 | 0 |
+| Something left out before such a last packet | 212 | 1,011 | 0 | 0 | 0 | 0 |
+
+- **The 16:** always the first packet, and a listener hears only zeros of each. By seed: 1, 3, 0, 6, 2 and 4.
+- None of 16,025 missed still leaves room for 1 in about 5,300. In the smaller groups that is 1 in about 450 with a changed bit, and 1 in about 70 with something left out before the last packet (95%, *calculated*).
+- Only 9 utterances were cut off by the end of a scene, which is too few to say much about them. Of those in which the talker left, 1,995 have only one packet.
+- The report of this proof names a packet by its scene and by the number of the first packet in that scene, where the number of the utterance should be. The rows in its `report.json` have the right number, and the counts are not touched by it.
 
 ## What cannot be judged
 
