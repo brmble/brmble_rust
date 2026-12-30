@@ -349,6 +349,11 @@ fn a_bad_server_costs_nothing_but_time() {
         texts.push(text);
         let asked = bench.server.asked().len();
         bench.until("it asks", |bench| bench.server.asked().len() > asked + 1);
+        if fault == Fault::Endless {
+            // Only the question for news takes much of it. It can be from before the fault, and wait for something new.
+            bench.server.read(2, &bench.user());
+            bench.until("much of it left", |bench| bench.server.endless() >> 20 >= 1);
+        }
         bench.server.set_fault(None);
         bench.until(&format!("it works after {fault:?}"), |bench| {
             bench.texts() == texts
