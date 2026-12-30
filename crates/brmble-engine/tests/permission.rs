@@ -94,6 +94,8 @@ const HEARD: f32 = 0.02;
 ///
 /// - The message is "the copy in packet ..." with a number that is not far above this one, and "suppression true".
 /// - It ends with "what never left changes nothing". That check has no limit, see [`Series::never_left_is_nowhere`].
+///   That alone is not enough: a copy that had to be taken back ends like that too, because its sound had left. But then
+///   the number is as large as the sound is loud, such as 0.3.
 /// - With the memory of that filter in `f64` it is gone. That is `HighPass` and `Biquad` in `brmble-noise`.
 ///
 /// Anything else is a leak until somebody shows that it is not.
