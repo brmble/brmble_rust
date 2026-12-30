@@ -87,6 +87,8 @@ struct Server {
     odd: VecDeque<Odd>,
     /// The next answers say that there is more, and give no event.
     blanks: usize,
+    /// How many pages without anything it gave since the last start.
+    empty_pages: usize,
     /// As many events of a room as an answer has, and a page.
     most: (usize, usize),
     /// It gave a page after which nobody can go on.
@@ -107,6 +109,7 @@ impl Server {
             races: false,
             odd: VecDeque::new(),
             blanks: 0,
+            empty_pages: 0,
             most: (10, 50),
             is_stuck: false,
             really_read: BTreeMap::new(),
@@ -261,9 +264,17 @@ impl Server {
         json!({ "next_batch": next, "rooms": { "join": join } })
     }
 
+    /// What is before this place can be too far away to look for: the program stops after a hundred events, and a page
+    /// without anything counts as ten.
+    fn far(&self, room: usize) -> usize {
+        let looks_at = 100_usize.saturating_sub(10 * self.empty_pages);
+        self.rooms[room].events.len().saturating_sub(looks_at)
+    }
+
     fn page(&mut self, room: usize, from: &str) -> Value {
         match self.odd.pop_front() {
             Some(Odd::Empty) => {
+                self.empty_pages += 1;
                 return json!({ "start": from, "chunk": [], "end": format!("{from}.") });
             }
             Some(Odd::Again) => {
@@ -438,6 +449,7 @@ impl World {
         self.open_rights = None;
         self.window = vec![(Vec::new(), 0); TALKS];
         self.server.is_stuck = false;
+        self.server.empty_pages = 0;
     }
 
     fn new_room(&mut self, talk: usize) {
@@ -610,7 +622,9 @@ impl World {
                 "it came with the old rights"
             );
             // It gave up, and does not know that there is nothing.
-            let gave_up = self.server.is_stuck && (count, now.1) == (0, 1);
+            let can_give_up =
+                self.server.is_stuck || self.server.far(self.server.room_of[talk]) > 0;
+            let gave_up = can_give_up && (count, now.1) == (0, 1);
             assert!(
                 lines != now.0 || now.1 <= count || gave_up,
                 "{} are new without a new message, and not {count}",
@@ -926,8 +940,7 @@ impl World {
             if unread.more {
                 // Without a way back nobody can know more. And after a hundred events it stops to look, so it has all
                 // that is new in the last hundred. That shows as "99+".
-                let events = self.server.rooms[room].events.len();
-                let far = events.saturating_sub(100);
+                let far = self.server.far(room);
                 let is_far = self.server.position(room).is_none_or(|read| read < far);
                 let least = new.iter().filter(|event| **event >= far).count();
                 assert!(
