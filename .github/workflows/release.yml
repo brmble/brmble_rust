@@ -5,7 +5,8 @@ name: Test release
 # numbers are skipped. The release has the text of .github/release/README.txt, and so has the zip.
 #
 # The job "sign" waits until somebody allows this one version. Every Brmble that is out there trusts what it signs, and
-# puts it in its own place. So the key is only in the environment "release", which is open for main alone.
+# puts it in its own place. So the key is only in the environment "release", which is open for main alone. All steps, and
+# what to do if something goes wrong, are in .github/release/RELEASING.md.
 on:
   workflow_dispatch:
   # Shows the zip after a change of the release itself, as an artifact of the run. This publishes nothing.
@@ -264,11 +265,19 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: signed
-      - env:
+      # The test crates/brmble-update/tests/release.rs runs these lines too, with a GitHub that is not there.
+      - name: Publish
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           sha256sum --check "Brmble-$NAME.zip.sha256"
+          # The program checked the signature. This is about these files still being the same ones.
+          hash=$(sha256sum < "Brmble-$NAME.zip" | cut -d ' ' -f 1)
+          if ! grep -qx "sha256 $hash" "Brmble-$NAME.update" || ! grep -qx "version ${NAME#v}" "Brmble-$NAME.update"; then
+            echo "::error::Brmble-$NAME.update is not about this zip"
+            exit 1
+          fi
           # The tag comes first, on the commit that was built. GitHub refuses this if the tag exists already.
           if ! gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$NAME" -f sha="$GITHUB_SHA" --silent; then
             echo "::error::No release, see the line above. If the tag $NAME exists: start a new run, and not this one"

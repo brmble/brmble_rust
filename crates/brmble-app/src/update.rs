@@ -26,9 +26,11 @@ use crate::notice::{Can, News};
 /// Only the workflow for releases gives a name, such as `v0.1.0-test.15`. A build without one never looks
 /// for another version and never replaces itself.
 const RELEASE: Option<&str> = option_env!("BRMBLE_RELEASE");
-/// Who may sign a release: the public half, as `.github/release/make-key.sh` shows it. As long as there is none, no build
-/// looks for another version.
-const KEY: Option<&str> = None;
+/// Who may sign a release: the public half, as `.github/release/make-key.sh` showed it. This is the only place that has it.
+/// The workflow has no copy: its job `verify` asks the program that was built, so another key here publishes nothing.
+///
+/// **Another key locks out everybody who has a version with this one.** They can only get the next one by hand.
+const KEY: &str = "3e2ad5ff1a17cca2014495eebfa03ca2b210651a95620ee2ce53d0bab5c8c13c";
 
 const EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 /// How long the program before this one gets to end, so that its file can go.
@@ -86,9 +88,9 @@ pub struct Options {
     pub begin: Arc<AtomicBool>,
 }
 
-/// Our own version, if this is a build of the workflow for releases that knows who may sign the next one.
+/// Our own version, and who may sign the next one. `None` in a build that the workflow for releases did not make.
 fn release() -> Option<(Version, Key)> {
-    Some((Version::from_tag(RELEASE?)?, signed::key(KEY?)?))
+    Some((Version::from_tag(RELEASE?)?, signed::key(KEY)?))
 }
 
 /// The real source, or `None` in a build that is no release.
@@ -135,7 +137,7 @@ pub fn is_shown(told: Told) {
 
 /// Whether this zip is the version that runs here, signed for us. For a release that is not published yet.
 pub fn check(file: &Path, zip: &Path) -> Result<(), String> {
-    let (ours, key) = release().ok_or("this build is no release, or knows no key")?;
+    let (ours, key) = release().ok_or("this build is no release")?;
     let read = |path: &Path| fs::read(path).map_err(|error| format!("{}: {error}", path.display()));
     check_release(&read(file)?, &read(zip)?, &key, ours)
 }

@@ -482,7 +482,7 @@ fn an_old_version_in_the_wrong_place_asks_for_help_and_nothing_else() {
 /// With a mistake in it no program could ever update itself, and nobody would hear of that.
 #[test]
 fn the_key_can_be_read() {
-    assert!(KEY.is_none_or(|key| signed::key(key).is_some()));
+    assert!(signed::key(KEY).is_some());
     assert!(signed::key(&"0a".repeat(32)).is_some());
     assert!(signed::key(&"0A".repeat(32)).is_none());
 }

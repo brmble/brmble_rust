@@ -23,13 +23,14 @@ Others hear you as soon as you are connected and speak. In the settings you can 
 New versions
 ------------
 
-New: Brmble says when there is a new version, and gets it if you click "Update". The first version with this has to be
-downloaded by hand, as before.
+New: Brmble says when there is a new version, and gets it if you click "Update". This began after test.34. Do you have
+that one or an older one? Then it never says anything, and you download this version by hand, as before.
 
 - At its start and every 3 hours, Brmble asks GitHub which versions there are. GitHub then sees your network address,
   as with every page that you open there. Brmble sends nothing else about you. Windows can also ask the company that
   made GitHub's certificate whether that is still good, and then they see your address too.
-  To switch this off: "New versions of Brmble" in the settings.
+  To switch this off: "New versions of Brmble" in the settings. Brmble remembers that and then asks nothing at all. The
+  very first time, it has asked before you get there.
 - By itself, Brmble only gets the list of versions and a small signed file about the newest one, also during a call. The
   new version itself is not downloaded before you click "Update", and nothing is replaced before you click "Restart".
   During a call you cannot click that. If you connect during the download, it stops.

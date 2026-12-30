@@ -1,5 +1,5 @@
-//! Runs the lines with which the workflow for releases signs, with a key of this test. So whoever changes them
-//! hears here whether a program would still take what comes out.
+//! Runs the lines with which the workflow for releases signs and publishes, with a key of this test and without GitHub. So
+//! whoever changes them hears here whether a program would still take what comes out, and what is published when.
 #![cfg(target_os = "linux")]
 
 use std::fs;
@@ -16,10 +16,11 @@ fn workflow() -> String {
     fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap()
 }
 
-/// The lines under `run: |` of the step "Sign".
-fn script() -> String {
+/// The lines under `run: |` of this step.
+fn script(step: &str) -> String {
     let workflow = workflow();
-    let (_, step) = workflow.split_once("- name: Sign\n").expect("no such step");
+    let name = format!("- name: {step}\n");
+    let (_, step) = workflow.split_once(&name).expect("no such step");
     let (_, lines) = step.split_once("        run: |\n").expect("no lines");
     let lines = lines
         .lines()
@@ -45,11 +46,34 @@ impl Folder {
         fs::write(self.0.join(name), contents).unwrap();
     }
 
+    fn write_hash(&self) {
+        let line = format!("sha256sum Brmble-{TAG}.zip > Brmble-{TAG}.zip.sha256");
+        let mut command = Command::new("bash");
+        command.args(["-c", &line]).current_dir(&self.0);
+        assert!(command.status().unwrap().success());
+    }
+
     fn sign(&self, secret: &str) -> Output {
         let mut command = Command::new("bash");
-        command.args(["-e", "-c", &script()]).current_dir(&self.0);
+        command
+            .args(["-e", "-c", &script("Sign")])
+            .current_dir(&self.0);
         command.env("NAME", TAG).env("KEY", secret);
         command.output().unwrap()
+    }
+
+    /// What was asked of GitHub, and whether the step went well. GitHub refuses what begins with `refuses`.
+    fn publish(&self, refuses: &str) -> (Vec<String>, bool) {
+        let gh =
+            "gh() { echo \"$*\" >> asked; [ -z \"$REFUSES\" ] || [[ \"$*\" != \"$REFUSES\"* ]]; }";
+        let mut command = Command::new("bash");
+        let lines = format!("{gh}\n{}", script("Publish"));
+        command.args(["-e", "-c", &lines]).current_dir(&self.0);
+        command.env("NAME", TAG).env("REFUSES", refuses);
+        command.env("GH_REPO", "a/b").env("GITHUB_SHA", "c0de");
+        let went_well = command.output().unwrap().status.success();
+        let asked = fs::read_to_string(self.0.join("asked")).unwrap_or_default();
+        (asked.lines().map(Into::into).collect(), went_well)
     }
 
     fn signed(&self) -> Vec<u8> {
@@ -139,6 +163,80 @@ fn nothing_is_signed_if_the_zip_is_not_the_only_one_or_the_key_is_wrong() {
         let made = folder.0.join(format!("Brmble-{TAG}.update"));
         assert!(!made.exists(), "{name}");
     }
+}
+
+/// A folder with everything that the last job gets.
+fn signed_release(name: &str) -> Folder {
+    let (folder, zip) = (Folder::new(name), format!("Brmble-{TAG}.zip"));
+    folder.write(&zip, b"the zip");
+    assert!(folder.sign(&key().0).status.success());
+    folder.write_hash();
+    folder
+}
+
+#[test]
+fn a_release_has_its_tag_first_and_then_all_three_files() {
+    let folder = signed_release("publish");
+    let (asked, went_well) = folder.publish("");
+    assert!(went_well);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    let tag = format!("api repos/a/b/git/refs -f ref=refs/tags/{TAG} -f sha=c0de");
+    assert!(asked[0].starts_with(&tag), "{asked:?}");
+    let files = format!(" Brmble-{TAG}.zip Brmble-{TAG}.zip.sha256 Brmble-{TAG}.update");
+    let release = format!("release create {TAG} --verify-tag --prerelease ");
+    assert!(
+        asked[1].starts_with(&release) && asked[1].ends_with(&files),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn nothing_is_published_without_a_signed_file_for_this_very_zip() {
+    let update = format!("Brmble-{TAG}.update");
+    let zip = format!("Brmble-{TAG}.zip");
+    let folder = signed_release("missing");
+    fs::remove_file(folder.0.join(&update)).unwrap();
+    assert_eq!(folder.publish(""), (vec![], false));
+    // The hash next to it is right, but this is not the zip that was signed.
+    let folder = signed_release("other-zip");
+    folder.write(&zip, b"another");
+    folder.write_hash();
+    assert_eq!(folder.publish(""), (vec![], false));
+    let folder = signed_release("other-hash");
+    folder.write(&zip, b"another");
+    assert_eq!(folder.publish(""), (vec![], false));
+    let folder = signed_release("other-version");
+    let signed = String::from_utf8(folder.signed()).unwrap();
+    folder.write(&update, signed.replace("test.15", "test.14").as_bytes());
+    assert_eq!(folder.publish(""), (vec![], false));
+}
+
+/// Somebody starts the last job again, or a release with this number is there already.
+#[test]
+fn a_tag_that_is_there_stays_as_it_is() {
+    let folder = signed_release("again");
+    let (asked, went_well) = folder.publish("api ");
+    assert!(!went_well && asked.len() == 1, "{asked:?}");
+    let folder = signed_release("half");
+    let (asked, went_well) = folder.publish("release ");
+    assert!(!went_well && asked.len() == 2, "{asked:?}");
+}
+
+/// The workflow has no key of its own to compare with: the program that was built has the only one.
+#[test]
+fn the_program_itself_checks_what_was_signed() {
+    let workflow = workflow();
+    let start = workflow.find("\n  verify:\n").unwrap();
+    let end = workflow.find("\n  publish:\n").unwrap();
+    assert!(
+        workflow[start..end]
+            .contains("'--check-update', \"Brmble-$env:NAME.update\", \"Brmble-$env:NAME.zip\"")
+    );
+    let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../brmble-app/src/update.rs");
+    let app = fs::read_to_string(app).unwrap();
+    let (_, key) = app.split_once("\nconst KEY: &str = \"").unwrap();
+    let key = key.split('"').next().unwrap();
+    assert!(brmble_update::signed::key(key).is_some() && !workflow.contains(key));
 }
 
 /// What keeps the key where it is. Nothing here can see the settings of the repository, only what the workflow asks for.
