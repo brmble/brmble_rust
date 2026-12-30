@@ -164,7 +164,10 @@ fn an_edit_a_reply_a_reaction_and_a_deletion() {
     let lines = anna.chat.lines(&ROOM);
     assert!(lines[0].is_edited && !lines[3].is_edited);
     assert_eq!(lines[3].reply_to.as_deref(), Some(lines[0].id.as_str()));
-    // She answered, so she read what was there.
+    // She answered, but nobody told that she read what is before it.
+    assert_eq!(anna.unread(), (2, false));
+    let last = lines[3].id.clone();
+    anna.chat.read(&ROOM, &last);
     assert_eq!(anna.unread(), (0, false));
 
     anna.gets("Read", "23-read-markers");
@@ -195,8 +198,7 @@ fn a_gap_closes_with_a_page() {
     assert_eq!(anna.texts(), from(50), "nothing from before the gap");
     assert!(anna.chat.has_older(&ROOM));
 
-    anna.gets("Read", "23-read-markers");
-    anna.chat.older(&ROOM);
+    // The read position is before the gap, so it looks there by itself.
     let page = anna.gets("Page", "22-messages");
     assert!(
         page.http()

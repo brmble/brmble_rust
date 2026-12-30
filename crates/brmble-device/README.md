@@ -565,13 +565,27 @@ not contain it, and only the example `brmble-pulse` of `brmble-cli` uses it.
   recording checks what the device takes.
 - **Official Mumble makes the rounds short** if its output delay is 1 or less: it asks for no latency at all, and
   PulseAudio makes that 0.5 ms (*read* in Mumble 1.5.735 and PulseAudio 16.1).
-- **No position and no time stamps.** PulseAudio only estimates them. So a hole is found by what the device took and by the
-  clock, and an audio thread that is late can count as silence that was not there. That takes more than half of the
-  present period: 5 ms with rounds of 10 ms, but only 0.5 ms with the shortest. It can only make Brmble slower, for a
-  while. Since it asks at once about longer rounds, that did not visibly get worse (*measured*, 10 runs of three tests
-  with a real PulseAudio, in turns with the version before): 8 of the tests had to be repeated and 6 with the version
-  before, nearly all because a thread was late. At most 372 frames too much were counted as silence, and 307 before. So
-  few runs cannot exclude a small difference.
+- **No position and no time stamps.** PulseAudio only estimates them. So a hole is found by what the device took, by the
+  notice of the server (next point), and by the clock. The clock alone proves nothing. From half of the present period on
+  an audio thread that is late looks like silence too: 5 ms with rounds of 10 ms, but only 24 frames with the shortest.
+  And when the rounds get short, the device begins to take its sound at another moment. That was 6 to 24 frames later in
+  326 changes (*measured*, PulseAudio 16.1), and it stays like that. So three things have to be true before the clock
+  counts:
+  - Our buffer was really empty. As long as there is sound, there is no hole.
+  - The device is still behind 3 rounds later. Silence stays, and a late thread is in time again. The round counts in
+    which our thread was the least late.
+  - What the device had taken last can have run out. A thread that is late in the last long round is still judged by that
+    round when the short ones have begun.
+
+  Before that, a hole was counted now and then right after the rounds got short, with 9 ms of sound still ready and our
+  thread in time, and always if the thread was 0.7 ms late then. The buffer was a step longer for a minute because of it.
+  On an imagined PulseAudio with one late round of up to 16 ms, 1,514 of 3,900 without any silence were counted, and now
+  none. The 3,780 with a hole were counted once each, before and now (*measured*). What remains: if our thread comes
+  less than half a short round before the end of the sound, and the device takes its sound more than half a short round
+  later from then on, the clock can not tell that from a hole. That was 86 of 5,308 such cases without silence, and
+  before it was 2,622 of 5,338 (*measured*, the same imagined PulseAudio). And with an empty buffer
+  after each round, as with rounds of 10 ms, a thread that is more than 5 ms late for four rounds in a row still counts
+  as silence.
 - **The server says when it ran dry.** With rounds of 1 ms a part of our sound is always on its way to the server. If that
   comes too late the device is silent, but our own view of the buffer never is empty. Such a hole was not counted, and
   what it cost was taken for drift of the clock. In a test that holds up everything that we send for 9 ms, 50 of 50 holes
