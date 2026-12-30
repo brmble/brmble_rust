@@ -19,6 +19,9 @@
 //! The filter gives each frame out one frame later. That is the delay of the suppression, 10 ms, and it is only
 //! there while the suppression is on.
 
+#[cfg(feature = "faults")]
+use std::{cell::RefCell, collections::HashMap, ops::Range};
+
 use brmble_noise::{Ears, Gains, Mouth};
 
 use super::HISTORY;
@@ -41,6 +44,8 @@ pub(super) struct Suppression {
     waiting: usize,
     /// Frames since the filter got something else than silence.
     silent: u32,
+    #[cfg(feature = "faults")]
+    made: Made,
 }
 
 impl Suppression {
@@ -53,6 +58,8 @@ impl Suppression {
             gains: [Gains::OPEN; FRAMES],
             waiting: 0,
             silent: EMPTY,
+            #[cfg(feature = "faults")]
+            made: Made::default(),
         }
     }
 
@@ -73,6 +80,34 @@ impl Suppression {
             self.gains.rotate_left(1);
             self.gains[FRAMES - 1] = self.network.hear(frame);
         }
+    }
+
+    /// The same with [`made`] sound, for [`Faults::other_ears`](super::Faults::other_ears). The network says the same
+    /// each time that it heard the same, and the tests need that ten thousands of times. So it is asked once in each
+    /// thread.
+    #[cfg(feature = "faults")]
+    pub(super) fn hear_made(&mut self, number: u64) {
+        if !self.is_on {
+            return;
+        }
+        match self.made.heard.last_mut() {
+            Some(range) if range.end == number => range.end += 1,
+            _ => self.made.heard.push(number..number + 1),
+        }
+        let known = KNOWN.with_borrow(|known| known.get(&self.made.heard).copied());
+        let gains = known.unwrap_or_else(|| {
+            // It has to hear what it was not asked about too.
+            let mut gains = Gains::OPEN;
+            let all = self.made.heard.iter().cloned().flatten();
+            for number in all.skip(self.made.asked) {
+                gains = self.network.hear(&made(number));
+                self.made.asked += 1;
+            }
+            KNOWN.with_borrow_mut(|known| known.insert(self.made.heard.clone(), gains));
+            gains
+        });
+        self.gains.rotate_left(1);
+        self.gains[FRAMES - 1] = gains;
     }
 
     /// An utterance begins. Nothing from before it can be in it.
@@ -141,6 +176,22 @@ impl Suppression {
     }
 }
 
+/// What the network heard of [`made`] sound.
+#[cfg(feature = "faults")]
+#[derive(Default)]
+struct Made {
+    /// The numbers of the frames, in order.
+    heard: Vec<Range<u64>>,
+    /// So many of them this network really heard. The others were known.
+    asked: usize,
+}
+
+#[cfg(feature = "faults")]
+thread_local! {
+    /// What a network says after it heard these frames.
+    static KNOWN: RefCell<HashMap<Vec<Range<u64>>, Gains>> = RefCell::default();
+}
+
 /// Sound for the network that only depends on the number of the frame: a voice that comes and goes, in noise.
 /// See [`Faults::other_ears`](super::Faults::other_ears).
 #[cfg(feature = "faults")]
@@ -157,4 +208,32 @@ pub(super) fn made(number: u64) -> [f32; FRAME_SAMPLES] {
         let noise = (noise ^ (noise >> 13)) as f32 / u32::MAX as f32 - 0.5;
         0.1 * loud * voice + 0.02 * noise
     })
+}
+
+#[cfg(all(test, feature = "faults"))]
+mod tests {
+    use super::*;
+
+    /// It is switched off for a while, so it does not hear all numbers. What is known comes from others that heard the
+    /// same, or less, or something else after it.
+    #[test]
+    fn what_is_known_is_what_the_network_says() {
+        let series: [Vec<u64>; 5] = [
+            (1..60).collect(),
+            (1..90).collect(),
+            (1..40).chain(70..100).collect(),
+            (1..90).collect(),
+            (1..40).chain(70..80).chain(90..120).collect(),
+        ];
+        for (n, numbers) in series.into_iter().enumerate() {
+            let (mut one, mut two) = (Suppression::new(true), Suppression::new(true));
+            for number in numbers {
+                one.hear_made(number);
+                two.hear(&made(number));
+                assert_eq!(one.gains, two.gains, "series {n}, frame {number}");
+            }
+            // The fourth one had nothing new.
+            assert_eq!(one.made.asked == 0, n == 3, "series {n}");
+        }
+    }
 }

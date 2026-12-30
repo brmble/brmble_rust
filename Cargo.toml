@@ -62,6 +62,6 @@ opt-level = 3
 [profile.dev.package.brmble-testkit]
 opt-level = 1
 
-# Its tests look for forbidden sound in thousands of packets.
+# Its tests look for forbidden sound in thousands of packets, and run the engine for days of sound.
 [profile.dev.package.brmble-engine]
-opt-level = 1
+opt-level = 3

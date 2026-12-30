@@ -57,8 +57,11 @@
 //! know in which order things came in, because the clock can be wrong.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::ops::Not;
+use std::panic::resume_unwind;
+use std::rc::Rc;
 use std::time::Duration;
 
 use brmble_engine::capture::*;
@@ -66,7 +69,7 @@ use brmble_engine::codec::copies::{DISTANCE, MAX_OPENED, Opened, without_copy};
 use brmble_engine::codec::{Decoder, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
-use proptest::test_runner::{TestRunner, contextualize_config};
+use proptest::test_runner::{RngSeed, TestRunner, contextualize_config};
 
 mod common;
 
@@ -358,6 +361,52 @@ fn copies_from(steps: &[Step], moment: usize) -> usize {
     let is_mute = |step: &usize| matches!(steps[*step], Step::Act(Act::Mute, _));
     let mute = moment.checked_sub(1).filter(is_mute);
     mute.unwrap_or(moment)
+}
+
+/// What makes a run what it is.
+#[derive(PartialEq, Eq, Hash)]
+struct What {
+    config: String,
+    steps: [u64; 2],
+    sound: [u64; 2],
+    /// The run whose detector it gets, and whether it gets the cuts too.
+    like: Option<(usize, bool)>,
+}
+
+/// Each run with the one that it is like.
+type Runs = HashMap<What, (Rc<Run>, Option<Rc<Run>>)>;
+
+thread_local! {
+    static KNOWN: RefCell<Option<Runs>> = const { RefCell::new(None) };
+}
+
+/// While this is there, no run of the engine is made twice in this thread. One series needs some more than once.
+struct Known;
+
+impl Known {
+    fn keep() -> Self {
+        KNOWN.set(Some(Runs::new()));
+        Self
+    }
+}
+
+impl Drop for Known {
+    fn drop(&mut self) {
+        KNOWN.set(None);
+    }
+}
+
+/// Two numbers of 64 bits, so two sounds of one series never have the same by chance.
+fn fingerprint(values: impl Iterator<Item = u32>) -> [u64; 2] {
+    let mut prints = [0xcbf2_9ce4_8422_2325, 0x9e37_79b9_7f4a_7c15_u64];
+    for value in values {
+        let factors = [0x0000_0100_0000_01b3, 0xff51_afd7_ed55_8ccd_u64];
+        for (print, factor) in prints.iter_mut().zip(factors) {
+            *print = (*print ^ u64::from(value)).wrapping_mul(factor);
+            *print ^= *print >> 32;
+        }
+    }
+    prints
 }
 
 struct Run {
@@ -727,8 +776,32 @@ impl Series {
         }
     }
 
-    fn play(&self, steps: &[Step], sound: &[f32]) -> Run {
-        self.play_with(steps, sound, None)
+    fn play(&self, steps: &[Step], sound: &[f32]) -> Rc<Run> {
+        self.known(steps, sound, None)
+    }
+
+    /// One run with one thing given is always the same. So while there is a [`Known`], each is only made once.
+    fn known(&self, steps: &[Step], sound: &[f32], like: Option<(&Rc<Run>, bool)>) -> Rc<Run> {
+        let make = || Rc::new(self.play_with(steps, sound, like.map(|(run, cuts)| (&**run, cuts))));
+        let is_kept = KNOWN.with_borrow(Option::is_some);
+        if !is_kept {
+            return make();
+        }
+        let what = What {
+            config: format!("{:?}", self.config),
+            steps: fingerprint(format!("{steps:?}").bytes().map(u32::from)),
+            sound: fingerprint(sound.iter().map(|sample| sample.to_bits())),
+            like: like.map(|(run, cuts)| (Rc::as_ptr(run) as usize, cuts)),
+        };
+        let found =
+            KNOWN.with_borrow(|known| known.as_ref()?.get(&what).map(|(run, _)| run.clone()));
+        found.unwrap_or_else(|| {
+            let run = make();
+            // The run that it is like stays too, so no other one can get its address.
+            let kept = (run.clone(), like.map(|(run, _)| run.clone()));
+            KNOWN.with_borrow_mut(|known| known.as_mut().unwrap().insert(what, kept));
+            run
+        })
     }
 
     /// The same, but the detector says what it said in that run, whatever it hears. So all is decided the same, and
@@ -737,10 +810,10 @@ impl Series {
     /// The sound is only another one where nothing may leave from step `moment` on. Before that it may have waited to be
     /// sent, and then it says itself how much of it can be cut out when catching up. So if that is where the runs part,
     /// the cuts are the same too. From `moment` on it may not say that any more, and then this changes nothing about it.
-    fn play_like(&self, run: &Run, steps: &[Step], sound: &[f32], moment: usize) -> Run {
-        let other = self.play_with(steps, sound, Some((run, false)));
+    fn play_like(&self, run: &Rc<Run>, steps: &[Step], sound: &[f32], moment: usize) -> Rc<Run> {
+        let other = self.known(steps, sound, Some((run, false)));
         if run.parts_from(&other) < moment {
-            return self.play_with(steps, sound, Some((run, true)));
+            return self.known(steps, sound, Some((run, true)));
         }
         other
     }
@@ -831,7 +904,7 @@ impl Series {
         let Model { closed, came, .. } = self.model(&steps);
         let closed = closed.iter().zip(&came);
         let allowed = closed.map(|(closed, came)| closed.is_none_or(|closed| closed > *came));
-        let run = self.play(&steps, &marked(&allowed.collect::<Vec<_>>()));
+        let run = self.play_with(&steps, &marked(&allowed.collect::<Vec<_>>()), None);
 
         let mut decoder = Decoder::new().unwrap();
         let mut heard = [0.0; MAX_PACKET_SAMPLES];
@@ -909,6 +982,7 @@ impl Series {
     /// [`never_left_is_nowhere`](Self::never_left_is_nowhere). If something else was found, this says whether it is
     /// only about what had left.
     fn compare_with(&self, sound: &[f32]) -> Result<Compared, String> {
+        let _known = Known::keep();
         let compared = self.compare_moments(sound);
         #[cfg(feature = "faults")]
         if self.config.format.copies {
@@ -1096,8 +1170,11 @@ impl Series {
             let closes = |n: &usize| model.closed[*n] == Some(moment);
             let closes: Vec<usize> = (0..sound.len()).filter(closes).collect();
             // In doubt it had not left, as in `last_place`.
-            let left = |n: &usize| series.is_seen(&steps, sound, &run, moment, *n) == Some(true);
-            let Some(first) = closes.get(closes.partition_point(left)) else {
+            let left =
+                |n: usize| series.is_seen(&steps, sound, &run, moment, closes[n]) == Some(true);
+            let about = series.about(&steps, &run, moment);
+            let about = closes.partition_point(|n| *n < about);
+            let Some(first) = closes.get(count_yes(closes.len(), about, left)) else {
                 continue;
             };
             for n in closes.iter().filter(|n| **n >= first + unseen) {
@@ -1109,7 +1186,7 @@ impl Series {
             let changed = changed.map(|(s, never)| if *never { change * s } else { *s });
             // Until it was forbidden it waited, and then it could say what is cut out. So the cuts are given too.
             let changed: Vec<f32> = changed.collect();
-            let other = series.play_with(&steps, &changed, Some((&run, true)));
+            let other = series.known(&steps, &changed, Some((&run, true)));
             if !run.decides_like(&other) {
                 return Err(format!("other packets by what never left, {change} times"));
             }
@@ -1138,7 +1215,7 @@ impl Series {
     #[cfg(feature = "faults")]
     fn compare_like(
         &self,
-        run: &Run,
+        run: &Rc<Run>,
         (steps, sound): (&[Step], &[f32]),
         moment: usize,
         changed: &dyn Fn(usize) -> Vec<f32>,
@@ -1165,7 +1242,8 @@ impl Series {
         let Some(left) = self.had_left(steps, sound, run, moment) else {
             return Err(format!("{first}, and nothing had left"));
         };
-        match run.differs(&play(left)?, moment, usize::MAX) {
+        let other = play(left)?;
+        match run.differs(&other, moment, usize::MAX) {
             Some(second) => Err(format!("{first}, and {second} {WITHOUT}")),
             None => Ok(()),
         }
@@ -1186,8 +1264,8 @@ impl Series {
     fn explain(
         &self,
         steps: &[Step],
-        (run, sound): (&Run, &[f32]),
-        (other, changed): (&Run, &[f32]),
+        (run, sound): (&Rc<Run>, &[f32]),
+        (other, changed): (&Rc<Run>, &[f32]),
         moment: usize,
     ) -> Result<Option<usize>, String> {
         let mut without = self.clone();
@@ -1239,9 +1317,15 @@ impl Series {
     /// The other sign can move a decision, and then this says nothing about that place. A bit softer mostly moves
     /// none, so then it is asked again with that. If that does not help either, nobody can tell, and see
     /// [`last_place`] for what that means.
-    fn had_left(&self, steps: &[Step], sound: &[f32], run: &Run, moment: usize) -> Option<usize> {
+    fn had_left(
+        &self,
+        steps: &[Step],
+        sound: &[f32],
+        run: &Rc<Run>,
+        moment: usize,
+    ) -> Option<usize> {
         let is_seen = |from| self.is_seen(steps, sound, run, moment, from);
-        let last = last_place(sound.len(), is_seen)?;
+        let last = last_place(sound.len(), self.about(steps, run, moment), is_seen)?;
         let mixed = if self.suppresses() {
             2 * FRAME_SAMPLES
         } else {
@@ -1250,13 +1334,46 @@ impl Series {
         Some((last + 1).saturating_sub(mixed))
     }
 
+    /// About the place of the last sample that had left before that step, by the time of the last packet. A clock that is
+    /// wrong makes this wrong too. So it is only where a search begins, and never what one finds.
+    fn about(&self, steps: &[Step], run: &Run, moment: usize) -> usize {
+        let sent = run.sent.iter().take_while(|sent| sent.step < moment);
+        let Some(last) = sent.last() else {
+            return 0;
+        };
+        // The last packet of an utterance can end before that: then there is a fade of what came before, and silence.
+        let loud = last.sound.iter().rposition(|sample| *sample != 0.0);
+        let length = match loud {
+            Some(loud) if last.last && loud + 2 < last.sound.len() => {
+                (loud + 2).saturating_sub(FADE)
+            }
+            _ => last.sound.len(),
+        };
+        let end = last.recorded + at(length);
+        // The filter also had the frame after that.
+        let end = if self.suppresses() {
+            end + at(FRAME_SAMPLES)
+        } else {
+            end
+        };
+        let blocks = steps[..moment].iter().rev();
+        let mut blocks = blocks.filter_map(|step| match *step {
+            Step::Block { from, to, time, .. } if time <= end => {
+                let place = from + ((end - time).as_nanos() * 48_000 / 1_000_000_000) as usize;
+                Some(place.min(to))
+            }
+            _ => None,
+        });
+        blocks.next().unwrap_or(0).saturating_sub(1)
+    }
+
     /// Whether other sound from this sample on changes a packet from before the step `moment`, or `None` if nobody can
     /// tell.
     fn is_seen(
         &self,
         steps: &[Step],
         sound: &[f32],
-        run: &Run,
+        run: &Rc<Run>,
         moment: usize,
         from: usize,
     ) -> Option<bool> {
@@ -1283,7 +1400,7 @@ impl Series {
         steps: &[Step],
         model: &Model,
         sound: &[f32],
-        run: &Run,
+        run: &Rc<Run>,
     ) -> Result<(usize, usize), String> {
         let turned = sound.iter().zip(&model.other_rule);
         let turned = turned.map(|(s, other)| if *other { -s } else { *s });
@@ -1476,21 +1593,53 @@ impl Series {
 /// The last place before `length` from which on a change is still seen in what had left, if there is one. `changes`
 /// says that of a place, or nothing if nobody can tell. Then it counts as not seen: so sound that left may be taken for
 /// sound that did not, and the test can fail for nothing. But sound that did not leave is never taken for sound that did.
-fn last_place(length: usize, changes: impl Fn(usize) -> Option<bool>) -> Option<usize> {
+fn last_place(
+    length: usize,
+    about: usize,
+    changes: impl Fn(usize) -> Option<bool>,
+) -> Option<usize> {
     let is_seen = |place| changes(place) == Some(true);
     if !is_seen(0) {
         return None;
     }
-    let (mut yes, mut no) = (0, length);
-    while yes + 1 < no {
-        let middle = usize::midpoint(yes, no);
-        if is_seen(middle) {
-            yes = middle;
+    // The first one is seen, so there is one before the end of those.
+    Some(count_yes(length, about, is_seen).max(1) - 1)
+}
+
+/// How many of the places before `length` are a yes, if every yes comes before every no. It begins to look at `about` and
+/// goes further away from there in larger and larger steps, so it asks little if that is close.
+fn count_yes(length: usize, about: usize, is_yes: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, length);
+    let (mut place, mut step) = (about, 1);
+    let mut is_first = None;
+    while low < high {
+        place = place.clamp(low, high - 1);
+        let yes = is_yes(place);
+        if yes {
+            low = place + 1;
         } else {
-            no = middle;
+            high = place;
+        }
+        // Once both sides are known, by halves.
+        if *is_first.get_or_insert(yes) != yes {
+            break;
+        }
+        place = if yes {
+            low + step - 1
+        } else {
+            high.saturating_sub(step)
+        };
+        step *= 2;
+    }
+    while low < high {
+        let middle = usize::midpoint(low, high);
+        if is_yes(middle) {
+            low = middle + 1;
+        } else {
+            high = middle;
         }
     }
-    Some(yes)
+    low
 }
 
 /// Words of a deep voice in a quiet room, all below 3 kHz, with the mark in what is not `allowed`.
@@ -1659,7 +1808,9 @@ fn a_break_for_the_suppression_brings_nothing_from_before_unmute() {
                 broke_off.clone().all(is_new),
                 "{place}: not allowed at first, or not closed"
             );
-            let sent = series.play(&steps, &vec![0.1; series.length()]).sent;
+            let sent = series
+                .play_with(&steps, &vec![0.1; series.length()], None)
+                .sent;
             let last = sent
                 .iter()
                 .find(|packet| packet.last && packet.step > 100)
@@ -2055,7 +2206,7 @@ fn another_release_does_not_cut_the_end() {
             let series = Series::new(settings, acts, vec![block(48, 0); 600]);
             let steps = series.steps();
             let sound = marked(&vec![true; series.length()]);
-            let sent = series.play(&steps, &sound).sent;
+            let sent = series.play_with(&steps, &sound, None).sent;
             sent.into_iter()
                 .flat_map(|packet| packet.sound)
                 .collect::<Vec<_>>()
@@ -2815,17 +2966,12 @@ proptest! {
 /// allows 6, and by chance it is more about once in 9 million runs.
 const REMEMBERED: usize = 50;
 
-/// Runs 300 of these series, each in all [ways](Series::ways).
-fn compare_all(
-    test: &'static str,
+/// What was found, for each of the ways: with copies 1, with suppression 2 and with the volume 4.
+fn compare_half(
+    config: ProptestConfig,
     all: &impl Strategy<Value = Series>,
     compare: impl Fn(&Series) -> Result<Compared, String>,
-) {
-    let config = ProptestConfig {
-        test_name: Some(test),
-        source_file: Some(file!()),
-        ..contextualize_config(ProptestConfig::with_cases(300))
-    };
+) -> Result<[Compared; 8], String> {
     let count = RefCell::new([(); 8].map(|()| Compared::default()));
     let mut runner = TestRunner::new(config);
     let result = runner.run(all, |series| {
@@ -2837,10 +2983,45 @@ fn compare_all(
         }
         Ok(())
     });
-    if let Err(error) = result {
-        panic!("{error}\n{runner}");
+    match result {
+        Ok(()) => Ok(count.into_inner()),
+        Err(error) => Err(format!("{error}\n{runner}")),
     }
-    let [plain, copies, suppression, both, volume, volume_copies, ..] = count.into_inner();
+}
+
+/// Half of the cases for each. With a fixed seed (`PROPTEST_RNG_SEED`) the second half gets another one, or both would
+/// run the same series. So a seed gives other series than it did before there were halves.
+fn halves(mut config: ProptestConfig) -> [ProptestConfig; 2] {
+    config.cases = config.cases.div_ceil(2);
+    let mut second = config.clone();
+    if let RngSeed::Fixed(seed) = config.rng_seed {
+        second.rng_seed = RngSeed::Fixed(!seed);
+    }
+    [config, second]
+}
+
+/// Runs 300 of these series, each in all [ways](Series::ways), in two [`halves`] side by side.
+fn compare_all<All: Strategy<Value = Series>>(
+    test: &'static str,
+    all: impl Fn() -> All + Sync,
+    compare: impl Fn(&Series) -> Result<Compared, String> + Sync,
+) {
+    let config = ProptestConfig {
+        test_name: Some(test),
+        source_file: Some(file!()),
+        ..contextualize_config(ProptestConfig::with_cases(300))
+    };
+    let (all, compare) = (&all, &compare);
+    let halves = std::thread::scope(|scope| {
+        let halves =
+            halves(config).map(|half| scope.spawn(move || compare_half(half, &all(), compare)));
+        halves.map(|half| half.join().unwrap_or_else(|panic| resume_unwind(panic)))
+    });
+    let [mut count, other] = halves.map(|half| half.unwrap_or_else(|error| panic!("{error}")));
+    for (count, other) in count.iter_mut().zip(&other) {
+        count.add(other);
+    }
+    let [plain, copies, suppression, both, volume, volume_copies, ..] = count;
     println!("as it is: {plain:?}\nwith copies: {copies:?}");
     println!("with suppression: {suppression:?}\nwith both: {both:?}");
     println!("with the volume: {volume:?}\nand with copies: {volume_copies:?}");
@@ -2864,21 +3045,53 @@ fn compare_all(
 }
 
 #[test]
+fn both_halves_of_a_fixed_seed_have_other_series() {
+    for seed in [0, 7, u64::MAX] {
+        let mut config = ProptestConfig::with_cases(300);
+        config.rng_seed = RngSeed::Fixed(seed);
+        // Nothing is wrong with these, and no old failure may come in between.
+        config.failure_persistence = None;
+        let [one, two] = halves(config).map(|half| {
+            let all = RefCell::new(Vec::new());
+            let mut runner = TestRunner::new(half);
+            let result = runner.run(&series(), |series| {
+                all.borrow_mut().push(format!("{series:?}"));
+                Ok(())
+            });
+            result.unwrap();
+            all.into_inner()
+        });
+        assert_eq!((one.len(), two.len()), (150, 150));
+        assert!(
+            one.iter().all(|series| !two.contains(series)),
+            "seed {seed}"
+        );
+    }
+    let random = halves(ProptestConfig {
+        rng_seed: RngSeed::Random,
+        ..ProptestConfig::default()
+    });
+    assert!(random.iter().all(|half| half.rng_seed == RngSeed::Random));
+}
+
+#[test]
 fn what_is_forbidden_changes_nothing() {
-    let all = prop_oneof![
-        plain_series(),
-        series(),
-        switching_series(false),
-        switching_series(true)
-    ];
+    let all = || {
+        prop_oneof![
+            plain_series(),
+            series(),
+            switching_series(false),
+            switching_series(true)
+        ]
+    };
     let test = "permission::what_is_forbidden_changes_nothing";
-    compare_all(test, &all, Series::compare);
+    compare_all(test, all, Series::compare);
 }
 
 #[test]
 fn what_waits_too_long_is_taken_back_too() {
     let test = "permission::what_waits_too_long_is_taken_back_too";
-    compare_all(test, &waiting_series(), |series| {
+    compare_all(test, waiting_series, |series| {
         series.compare_with(&loud_noise(series.length()))
     });
 }
@@ -2905,6 +3118,67 @@ fn a_sample_at_the_moment_that_opens_is_not_let_out_by_rounding() {
     }
 }
 
+/// Wherever it begins, and with few questions if that is close.
+#[test]
+fn the_search_finds_the_last_yes() {
+    for length in 0..40 {
+        for yes in 0..=length {
+            for about in 0..length + 3 {
+                let asked = RefCell::new(vec![0; length]);
+                let found = count_yes(length, about, |place| {
+                    asked.borrow_mut()[place] += 1;
+                    place < yes
+                });
+                assert_eq!(found, yes, "{length} from {about}");
+                let asked = asked.into_inner();
+                assert!(asked.iter().all(|times| *times <= 1), "{asked:?}");
+                if about == yes {
+                    assert!(asked.iter().sum::<usize>() <= 2, "{asked:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A run that is kept is the one that the engine would make again, and another one if anything of it is different.
+#[test]
+fn a_run_that_is_known_is_what_the_engine_does() {
+    let blocks = vec![block(480, 0); 100];
+    let acts = vec![deed(20_011, Act::Mute), deed(30_011, Act::Unmute)];
+    let one = Series::new(config(Transmit::VoiceActivation, 1), acts, blocks);
+    let sound = marked(&vec![true; one.length()]);
+    let mut last = sound.clone();
+    last[one.length() - 5000] *= 0.5;
+    let _known = Known::keep();
+    let mut runs: Vec<Rc<Run>> = Vec::new();
+    for series in [one.clone(), one.with_copies(), one.with_volume()] {
+        for steps in [one.steps(), one.steps()[..60].to_vec()] {
+            for sound in [&sound, &last] {
+                let plain = series.play(&steps, sound);
+                let mut likes = vec![None];
+                if cfg!(feature = "faults") {
+                    likes.extend([Some((&plain, false)), Some((&plain, true))]);
+                }
+                for like in likes {
+                    let known = series.known(&steps, sound, like);
+                    assert!(Rc::ptr_eq(&known, &series.known(&steps, sound, like)));
+                    let new = like.map(|(run, cuts)| (&**run, cuts));
+                    let new = series.play_with(&steps, sound, new);
+                    assert!(known.decides_like(&new));
+                    let mut both = known.sent.iter().zip(&new.sent);
+                    assert!(both.all(|(a, b)| a.sound == b.sound && a.opus == b.opus));
+                    if like.is_some() {
+                        assert!(runs.iter().all(|other| !Rc::ptr_eq(other, &known)));
+                    }
+                    runs.push(known);
+                }
+            }
+        }
+    }
+    let kept = KNOWN.with_borrow(|known| known.as_ref().unwrap().len());
+    assert_eq!(kept, if cfg!(feature = "faults") { 36 } else { 12 });
+}
+
 /// Wherever nobody can tell, no more counts as sound that left than what really did.
 #[test]
 fn a_place_of_which_nobody_can_tell_never_counts_as_sound_that_left() {
@@ -2913,16 +3187,19 @@ fn a_place_of_which_nobody_can_tell_never_counts_as_sound_that_left() {
         for count in [1, 7, 100, length] {
             let unknown = from..from + count;
             let changes = |place: usize| (!unknown.contains(&place)).then_some(place < left);
-            let found = last_place(length, changes);
-            assert!(found.is_none_or(|last| last < left && !unknown.contains(&last)));
-            // What lies after all that left does no harm.
-            assert!(
-                from < left || found == Some(left - 1),
-                "{unknown:?}: {found:?}"
-            );
+            // Wherever the search begins.
+            for about in [0, 300, left - 1, left, length - 1, length + 9] {
+                let found = last_place(length, about, changes);
+                assert!(found.is_none_or(|last| last < left && !unknown.contains(&last)));
+                // What lies after all that left does no harm.
+                assert!(
+                    from < left || found == Some(left - 1),
+                    "{unknown:?} from {about}: {found:?}"
+                );
+            }
         }
     }
-    assert_eq!(last_place(length, |_| None), None);
+    assert_eq!(last_place(length, 0, |_| None), None);
 }
 
 /// Found by random input, and it was this test that was wrong. The volume knows what left before a mute, so that has to
@@ -3270,7 +3547,7 @@ fn speech_goes_on_when_the_key_becomes_the_rule() {
         ];
         let series = Series::new(settings, acts, blocks);
         let sent = series
-            .play(&series.steps(), &marked(&[true; 60 * 480]))
+            .play_with(&series.steps(), &marked(&[true; 60 * 480]), None)
             .sent;
         assert_eq!(
             sent.iter().filter(|packet| packet.last).count(),
@@ -3383,7 +3660,7 @@ fn only_what_went_through_the_filter_may_have_a_trace() {
     for (n, older) in run.copies(0) {
         let after = run.sent[older].step >= starts[1];
         for (by, is_fault) in [(TRACE / 2.0, !after), (TRACE * 2.0, true)] {
-            let mut other = series.play(&steps, &sound);
+            let mut other = series.play_with(&steps, &sound, None);
             other.sent[older].sound[100] += by;
             let differs = run.copies_differ(&other, usize::MAX, 0, false);
             assert_eq!(differs.is_some(), is_fault, "packet {n}, {by}: {differs:?}");
@@ -3405,7 +3682,7 @@ fn a_copy_with_the_volume_may_only_be_louder_or_softer() {
     let place = |sound: &[f32]| (100..).find(|n| sound[*n].abs() > 1e-3).unwrap();
     let place = place(&run.sent[older].sound);
     let changed = |change: &dyn Fn(usize, f32) -> f32, has_volume: bool| {
-        let mut other = series.play(&steps, &sound);
+        let mut other = series.play_with(&steps, &sound, None);
         for (n, sample) in other.sent[older].sound.iter_mut().enumerate() {
             *sample = change(n, *sample);
         }
