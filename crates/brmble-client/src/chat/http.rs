@@ -21,11 +21,10 @@ const CONNECT: Duration = Duration::from_secs(15);
 /// Longest time until an answer begins, on top of what the server may wait before it.
 const ANSWER: Duration = Duration::from_secs(20);
 /// And then it has so long for each [`LEAST`] bytes. The server decides how much of a large answer waits on the way, and
-/// with [`WINDOW`] an honest one brings many times this, also on a long way that loses packets.
+/// with [`WINDOW`] an honest one brings several times this, also on a long way that loses packets. So an answer has an
+/// end: the largest one, 4 MB, takes 35 minutes at this speed, and about 7 on a way of 600 ms.
 const PIECE: Duration = Duration::from_secs(20);
 const LEAST: usize = 40 * 1024;
-/// Longest time for all of it after it began. The largest one takes half of this on a way of 600 ms.
-const WHOLE: Duration = Duration::from_secs(600);
 /// Connections that wait for the next request, and how long. Then the server could close it just when we use it.
 const IDLE: usize = 2;
 const IDLE_TIME: Duration = Duration::from_secs(30);
@@ -195,16 +194,14 @@ async fn read<B>(mut body: B, longest: usize) -> Result<Vec<u8>, Failure>
 where
     B: Body<Data = Bytes> + Unpin,
 {
-    let last = tokio::time::Instant::now() + WHOLE;
     let mut all = Vec::new();
     // Until when, and how much there has to be by then.
     let mut piece = (tokio::time::Instant::now() + PIECE, LEAST);
     loop {
-        let Ok(frame) = timeout_at(piece.0.min(last), body.frame()).await else {
+        let Ok(frame) = timeout_at(piece.0, body.frame()).await else {
             if all.len() < piece.1 {
                 return Err(Failure::NoAnswer);
             }
-            // After the last moment this comes back at once, and then there is nothing more.
             piece = (tokio::time::Instant::now() + PIECE, all.len() + LEAST);
             continue;
         };
@@ -280,8 +277,8 @@ mod tests {
         assert_eq!(arrives(largest, 1), (false, 20));
         // Not even if it began well.
         assert_eq!(stops_after(largest, 1 << 20), 40);
-        // Just fast enough, and still not without end.
-        assert_eq!(arrives(largest, 640), (false, 600));
+        // The least that is enough, for the longest answer too.
+        assert_eq!(arrives(largest, 512), (true, 2048));
         // Short and slow is good enough.
         assert_eq!(arrives(70, 1), (true, 17));
     }
