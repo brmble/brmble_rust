@@ -37,6 +37,7 @@ def _rate(t):
         return "-"
     more = [f"{t['each'][0]}/{t['each'][1]} events"] if t["each"][1] else []
     more += [f"{way} {n}" for way, n in t["ways"].items()]
+    more += [f"{t['apart']} apart"] if t.get("apart") else []
     return f"{t['found']}/{t['trials']}" + (f" ({', '.join(more)})" if more else "")
 
 
@@ -82,10 +83,43 @@ def _rehearsal(x):
         return []
     return [
         f"**As a rehearsal of the proof: {x['result']}.** It proves nothing. Good enough is at most 3 misses in 120 "
-        "pieces or 2 in 60 mixes for every gate that decides, with the scores and the counted false alarms within "
-        "their limits. With one or two gates at 4 or 5 misses, or 3 in the mixes, it has not passed, and the owner "
-        "chooses. Anything worse has failed.",
+        "pieces or 2 in 60 mixes for every gate that decides, with the scores, the counted false alarms and the median "
+        "of the level within their limits. With one or two gates at 4 or 5 misses, or 3 in the mixes, it has not "
+        "passed, and the owner chooses. Anything worse has failed.",
         *(["\n".join(f"- {w}" for w in x["why"])] if x["why"] else []),
+    ]
+
+
+def level_table(levels):
+    rows = [
+        (
+            p,
+            x["pieces"],
+            f"{x['low']} to {x['high']}",
+            _db(x["median_db"]),
+            _db(x["softer_median_db"]),
+            len(x["outside"]),
+        )
+        for p, x in levels.items()
+    ]
+    head = ("Profile", "Pieces", "Range, dB", "Median, dB", "Median with 4 dB less everywhere", "Pieces outside")
+    return _table(head, rows)
+
+
+def _db(v):
+    return "-" if v is None else f"{v:.2f}"
+
+
+def _levels(levels):
+    if not levels:
+        return []
+    out = [f"{p}: {k} ({_db(v)} dB)" for p, x in levels.items() for k, v in x["outside"].items()]
+    return [
+        "## Level of the recordings of Mumble",
+        level_table(levels),
+        "Mumble has a volume control of its own. So the level of one piece by itself is only published, and the median "
+        "of all has to be within the range. **It does not see a loss that is in both recordings of fewer than half of "
+        "the pieces,** of one speaker for instance. Those outside the range: " + ("; ".join(out) or "none") + ".",
     ]
 
 
@@ -114,10 +148,13 @@ def selftest_md(r):
         fault_table(r["faults"]),
         "Bold does not pass. In italics: at least 95% was right, but so few speakers cannot prove it. A skip of 10 ms "
         "counts with a click at the skip or with a jump, and the table says how often there was each. The level is "
-        "judged by itself and beside the same speech: at 6 dB both have to find it, and at less one of them.",
+        "judged by itself and beside the same speech: at 6 dB both have to find it, and at less one of them. By itself "
+        "it counts only when the piece was within the range before. The others are apart: there it has to be found "
+        "beside the same speech.",
         "A profile passes a row when at least 95% right is proven with 95% confidence, counted per speaker: with 64 "
         "speakers and 512 trials that allows 17 misses if all are of different speakers, and can be fewer if not. "
         "Mixes of talkers share speakers, so for them only the share is judged.",
+        *_levels(r.get("levels")),
         "## What nobody may lean on",
         "By the same limit, also for the profiles that do not decide and for the faults that are only reported. No "
         "verdict about Brmble may rest on these, in that profile.",

@@ -296,7 +296,7 @@ def test_every_command_refuses_a_spoilt_session(tmp_path, monkeypatch, command, 
 def test_a_part_counts_for_the_speaker_in_it(tmp_path, monkeypatch):
     fake_docker(monkeypatch)
     groups = [g for s in ("p240", "p308") for g in material.speaker_piece("calibration", s, 0)]
-    run = rig.record(tmp_path / "a", material.assemble(groups))
+    run = rig.record(tmp_path / "a", material.assemble(groups)) | {"repeat": 1}  # a session writes that
     units = [selftest._rig_trials(tmp_path / "a", run, k, None, ["quiet_6db"])[0][0]["unit"] for k in (0, 1)]
     assert units == ["p240", "p308"]
     one = material.speaker_piece("calibration", "p240", 0)[:1] + material.speaker_piece("calibration", "p308", 0)[:1]

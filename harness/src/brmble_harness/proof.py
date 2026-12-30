@@ -12,7 +12,6 @@ config/false-alarms.json. Until there is a verdict, `closed` keeps everybody els
 
 import hashlib
 import json
-import re
 import subprocess
 from collections import Counter
 
@@ -164,19 +163,22 @@ def next_rehearsal():
     return split
 
 
+DROPPED = "This collection is not used any more, and there is no third check"
+
+
 def _require_check(d, instrument):
-    """The check of the collection was passed with this instrument and the declared limits, or the owner decided."""
+    """The check of the collection was passed with this instrument and the declared limits.
+
+    Nothing opens a rehearsal after a second check that failed: then the collection is not used any more.
+    """
     c, name = declared(closed.CHECK), path(closed.CHECK).name
-    if re.search(r"\b20\d\d-\d\d-\d\d\b", str(c.get("owner_decision") or "")):
-        return
     last = (c["attempts"] or [{}])[-1]
     want = {"result": "pass", "instrument": instrument, "limits_sha256": d["collection_limits_sha256"]}
-    failed = [a for a in c["attempts"] if a["result"] != "pass"]
+    failed = [a for a in c["attempts"] if a["result"] not in ("pass", None)]  # None was stopped, and can go on
     if failed or not d["collection_limits_sha256"] or any(last.get(k) != v for k, v in want.items()):
         raise ProofError(
             f"{name} has {'a check that failed' if failed else 'no pass with this instrument and these limits'}. "
-            "Run: harness collection --recordings DIR. Only the owner lets a rehearsal go on without a pass: write "
-            f"what he decided, with the date, as owner_decision in {name}"
+            + (DROPPED if failed else "Run: harness collection --recordings DIR")
         )
 
 
@@ -339,8 +341,8 @@ def count(reason=None, workers=None):
         return got
 
 
-def require_committed():
-    if changed := _changes(COUNTED):
+def require_committed(split=COUNTED):
+    if changed := _changes(split):
         raise ProofError(f"commit these first, so that it is known what is counted: {', '.join(changed)}")
 
 
@@ -352,12 +354,17 @@ def recordings_sha256(found):
     return hashlib.sha256(json.dumps(made).encode()).hexdigest()
 
 
-def check_recordings(found, split="proof"):
-    """Exactly the planned recordings, each once, with one speaker, and made as planned."""
+def require_planned(found, split="proof"):
+    """Every planned recording once, by what its run.json says. No sound is opened."""
     have = Counter((r["variant"], r["split"], r["seed"], r["repeat"]) for _, r in found)
     want = Counter(recordings(split))
     if have != want:
         raise ProofError(f"missing recordings: {sorted(want - have)}, not planned: {sorted(have - want)}")
+
+
+def check_recordings(found, split="proof"):
+    """Exactly the planned recordings, each once, with one speaker, and made as planned."""
+    require_planned(found, split)
     for folder, r in found:
         speakers = {c["speaker"] for c in r["material"]["clips"]}
         if speakers != {r["seed"].split(".")[0]} or trials.parts(r) != rig.PIECES:
@@ -379,6 +386,9 @@ def check_result(r, split="proof"):
     if made != planned:
         wrong = sorted(k for k in made.keys() | planned.keys() if made.get(k) != planned.get(k))
         raise ProofError(f"not the planned number of trials: {wrong[:5]}")
+    pieces = {p: x["pieces"] for p, x in r["levels"].items()}
+    if pieces != {p: n for p, (n, _, _) in number.items() if p not in trials.OFFLINE}:
+        raise ProofError(f"the median of the level is not over the planned pieces: {pieces}")
     if split == "proof" and r["status"] not in FINAL:
         raise ProofError(f"{r['status']!r} is no verdict")
     if r["scored"] != {p: n for p, (_, _, n) in number.items()}:

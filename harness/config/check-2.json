@@ -1,0 +1,85 @@
+{
+ "purpose": "Every outcome of the second check of SLR83, on its five speakers that nobody had used. The first one failed and stays that: see check.json",
+ "command": "uv run harness collection --recordings DIR",
+ "rule": "No rehearsal with this collection starts without a pass here, with the instrument and the limits of the rehearsal. It is given once: its start is written here before any of its sound is opened, and every verdict closes it. Without a verdict it only goes on with the same recordings and the same instrument. After a failure SLR83 is dropped, and there is no third repair",
+ "agreed": "2026-12-30, by the owner, after the outcome of the first check was seen, and against what was agreed before it: that no limit would change. Of an untouched recording of Mumble the level by itself is only published, the median of all pieces has to be within the range of a piece, and hum has to be louder than -77.6 dBFS too. One check with the five speakers, 60 pieces, at most 1 outside in each profile",
+ "attempts": [
+  {
+   "attempt": 1,
+   "result": "fail",
+   "on": "2026-12-30",
+   "commit": "6d5612606f19d15510b215335ca27e7754c106ea",
+   "instrument": "2eb37bced4454a0528fa011069ccc4a98dc68b963e54d852e7548856a9f9a5ff",
+   "limits_sha256": "5b3b5903e73001fb8ab680753184327820807bb5a5847b5423f8f56a43fe5a49",
+   "recordings_sha256": "c2fa755de20aedfe3234cd279f2d3f0fb461f81a23edf358a598fae93fa3ace3",
+   "log": [
+    {
+     "at": "2026-12-30T13:16:55+0100",
+     "what": "started with 6d5612606f19d15510b215335ca27e7754c106ea"
+    },
+    {
+     "at": "2026-12-30T13:23:38+0100",
+     "what": "ended"
+    }
+   ],
+   "outside": {
+    "codec-40k-10ms": 0,
+    "codec-72k-10ms": 0,
+    "codec-40k-20ms": 0,
+    "rig-default": 0,
+    "rig-tuned": 0
+   },
+   "beyond": {
+    "som09334/2": [
+     "clips"
+    ]
+   },
+   "stored_otherwise": [],
+   "medians": {
+    "follows_db": 40.0175,
+    "edge_8000_db": 2.277,
+    "edge_11000_db": 2.9723,
+    "edge_16000_db": 2.0194
+   },
+   "level": {
+    "rig-default": {
+     "low": 2.5,
+     "high": 7.9,
+     "pieces": 60,
+     "median_db": 3.9685,
+     "ok": true,
+     "softer_median_db": -0.0316,
+     "softer_is_seen": true,
+     "outside": {
+      "default nom09334.1 r1/0": 1.7959,
+      "default nom09334.2 r1/0": 1.8496,
+      "default nom09334.2 r1/1": 1.5022,
+      "default scm09334.3 r1/1": 2.0889,
+      "default scm09334.5 r1/1": -0.6766,
+      "default som03397.0 r1/1": 1.8717,
+      "default som03397.1 r1/1": 2.1264
+     }
+    },
+    "rig-tuned": {
+     "low": 2.4,
+     "high": 8.0,
+     "pieces": 60,
+     "median_db": 3.9772,
+     "ok": true,
+     "softer_median_db": -0.0228,
+     "softer_is_seen": true,
+     "outside": {
+      "tuned nom09334.1 r1/0": 1.6749,
+      "tuned nom09334.2 r1/0": 1.9053,
+      "tuned nom09334.2 r1/1": 1.1943,
+      "tuned scm09334.3 r1/1": 2.0453,
+      "tuned scm09334.5 r1/1": -0.6729,
+      "tuned som03397.0 r1/1": 1.8922,
+      "tuned som03397.1 r1/1": 2.2927
+     }
+    }
+   }
+  }
+ ],
+ "split": "check-2"
+}

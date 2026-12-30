@@ -607,10 +607,19 @@ def _require_fit(root, share):
 def session(root, split=None, workers=None, any_network=False):
     """The recordings below a folder, checked. Every command that judges recordings gets them here.
 
-    Returns ([(folder, run.json)], {session: how often the machine spoilt a run}). A session with too many
-    invalid runs, or a recording that is not what its run.json says, gives no verdict at all: RigError, exit
-    code 2. The same goes for recordings made with other settings or another image than the present ones, and for
-    those over a damaged network or a proxy, unless `any_network`.
+    Returns ([(folder, run.json)], {session: how often the machine spoilt a run}). A recording that is not what its
+    run.json says gives no verdict at all: RigError, exit code 2. The same goes for what listed() refuses.
+    """
+    found, shares = listed(root, split, any_network)
+    run_all(check_recording, found, workers, "checking recordings")
+    return found, shares
+
+
+def listed(root, split=None, any_network=False):
+    """As session(), by every run.json alone: no sound is opened.
+
+    A session with too many invalid runs is refused, and so are recordings made with other settings or another image
+    than the present ones, and those over a damaged network or a proxy, unless `any_network`.
     """
     sessions = {}
     for p, run in _all_runs(root):
@@ -627,7 +636,6 @@ def session(root, split=None, workers=None, any_network=False):
         want = conditions(run["variant"], brmble=run.get("brmble"), **network)
         if other := [k for k in want if k not in run or run[k] != want[k]]:
             raise RigError(f"{folder} was not made by the present recipe: other {', '.join(other)}")
-    run_all(check_recording, found, workers, "checking recordings")
     return found, {folder.name: share for folder, share in shares.items()}
 
 

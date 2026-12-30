@@ -1264,6 +1264,43 @@ Afterwards these six speakers were looked at again, only to understand it. The o
 - **The two have nothing to do with each other** (*measured*): the correlation of the hum with the level is -0.08 and -0.11, and the speaker with the most hum has no piece outside.
 - **What it would mean for a rehearsal** (*computed*, from 3 of 72, so rough): the gate on untouched recordings of tuned Mumble allows 3 misses in 120. It would get more than that with a chance of about 0.74.
 
+**After that failure: a repair, agreed by the owner on 2026-12-30. It departs from what was agreed before.** The agreement was that no limit would change because of what comes out. This change was made after the outcome was seen, and it makes passing easier. The first check stays a failure in [check.json](../../harness/config/check.json), and its six speakers are used speech now.
+
+1. **The level of one piece by itself is only published,** for untouched recordings of Mumble. Mumble has a volume control of its own, and what that does to one piece is no fault of the instrument. The number of pieces outside the range and their names are in every report. Beside the same speech in the other variant nothing changes: 1.4 dB.
+2. **The median of all pieces has to be within the range of a piece:** 2.4 to 8.0 dB for tuned and 2.5 to 7.9 dB for default Mumble. These are the frozen numbers. A loss of 4 dB, planted in every piece of both variants, has to bring the median under the range. That proves it every time.
+3. **What the median does not see:** a loss that is in both recordings of fewer than half of the pieces, of one speaker for instance. The range for each piece did catch a part of that. With one speaker 6 dB softer in both variants the median noticed nothing in 16 of 16 tries (*measured* on used speech). A loss that is the same everywhere it sees from about 2 to 3 dB on: 3 dB was missed with tuned Mumble on VCTK (2.42 dB, and the range begins at 2.4).
+4. **Planted losses are judged as strictly as before,** with one exception. By itself a planted loss counts only when the untouched piece was inside the range. The others are *apart*: there the loss has to be found beside the same speech. **This exception is only for recordings of Mumble,** and behind Opus alone nothing changes. How many pieces are apart is in the table of every report. In used speech that was 0 of 60 for VCTK and 3 of 72 for the six speakers, in each variant (*measured*).
+5. **Hum is a fault only when it is loud enough to matter as well:** the same line of the mains stands out by more than 9.6 dB, as before, and is louder than -77.6 dBFS with the speech at -26 dBFS. This is the only new number. It lies halfway between the loudest line of the mains in the 60 pieces of VCTK (-80.7 dBFS) and the weakest of those pieces with a tone of 100 Hz at -70 dBFS (-74.4 dBFS). It comes from VCTK only, but it was chosen while we knew that the six speakers are under it (-81.9 dBFS at most).
+6. **One new check,** on the five speakers who were drawn for checks and were not used: one woman and four men, 12 pieces each, so 60. At most 1 of the 60 may be outside the ranges in each profile, where it was 2 of 72. The level by itself does not count there, and everything else does. The medians of point 2 have to be right for both variants of Mumble. All other demands stay.
+7. **If it fails, SLR83 is dropped** and another collection is looked for. There is no third repair. The code has no way around that: after a failure in [check-2.json](../../harness/config/check-2.json) it refuses every rehearsal, whatever a decision in that file says. Every verdict closes the check, also a pass. Its start is written before any of its sound is opened, and after a stop it only goes on with the same recordings and the same instrument.
+
+The chance to pass was computed before the choice: 0.88 when 1% of the pieces is really outside, 0.46 at 3% and 0.19 at 5%.
+
+**The draw** was made under this decision, which names these five speakers and the 60 pieces. It leaves nothing to choose: `make_slr83.py --second-check` repeats the first draw, has to get the lists that are committed, and goes on with the same random numbers. That gave 174 lines. They were committed before one of those files was fetched.
+
+**What the agreement did not say: whether the median also decides in the rehearsals and in the proof.** We took the stricter reading. It decides for tuned Mumble, as everything in that profile, and for default Mumble it is published. So 69 of 174 gates decide, where it was 67 of 170, and the declarations of the coming rehearsals and of the proof name the two new ones. What that costs (*computed*): with whole speakers drawn again from the ten of VCTK or from the six of SLR83, 20,000 times each, the two gates failed in none, for a rehearsal (30 speakers with 4 pieces), for the proof (64 with 8) and for the check (5 with 12). So it takes nothing from the chance to pass that this could show. It says little about a voice that is unlike these sixteen.
+
+The detectors and `limits.json` did not change, so the count of false alarms still holds. The freeze had to be made again, because the limits of the check and the plan of the rehearsal are other ones, and before that nobody could hear the five speakers. It was made on 2026-12-30, after the review. **The order:** this code, a review, the freeze, the 60 recordings, the check, the first rehearsal.
+
+**The outcome of the second check on 2026-12-30: it failed. SLR83 is dropped.** By point 7 there is no third repair, and no rehearsal starts with this collection. One piece of 60 has one event of the clipping detector in the file itself, and the limit is 0. All 60 recordings were valid, and it was judged once ([check-2.json](../../harness/config/check-2.json)).
+
+| Demand | Limit | Measured | Met |
+|---|---|---|---|
+| **Clipping** | 0 in each piece | **1 event in 1 of 60 pieces, `som09334/2`** | **No** |
+| Frozen ranges, behind Opus and in recordings of Mumble | at most 1 of 60 outside | 0 in each of the five profiles | Yes |
+| Median of the level | 2.4 to 8.0 dB tuned, 2.5 to 7.9 dB default | 3.98 and 3.97 dB | Yes |
+| The same with 4 dB less planted everywhere | under 2.4 and 2.5 dB | -0.02 and -0.03 dB | Yes |
+| Hum | not over 9.6 dB and over -77.6 dBFS in the same line | no piece. The loudest line that stands out is at -104.4 dBFS | Yes |
+| Holes | at most 2% | 0 in every piece | Yes |
+| Noise | at most -63.7 dBFS in each piece | worst -83.5 dBFS | Yes |
+| Follows the voice, median | at least 6.6 dB | 40.0 dB | Yes |
+| Edge at 8, 11 and 16 kHz, median | at most 6.8, 9.5 and 7.1 dB | 2.3, 3.0 and 2.0 dB | Yes |
+
+- **Everything else held.** That does not change the outcome.
+- **Published, as agreed: seven pieces are outside the range of the level by themselves,** the same seven with tuned and with default Mumble. All are too soft, from -0.7 to 2.3 dB (tuned). They are of three speakers, and their names are in the file.
+- **By the rules of the first check this one would have failed on more.** Seven of 60 pieces outside is more than was allowed then, and in 25 pieces a line of the mains stands out by more than 9.6 dB.
+- **Both checks failed on something in single pieces of the source.** What follows from that for another collection is not decided.
+
 ## 9. The loop for an AI coding agent
 
 One command, three sizes. [proposal]

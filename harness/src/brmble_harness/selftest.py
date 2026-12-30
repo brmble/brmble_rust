@@ -29,9 +29,14 @@ MAX_SKIPPED = 0.25
 # demand, a good self-test then passes more often than with 128 (docs/research/03, section 8.4).
 # A rehearsal has 120 pieces and 60 mixes: of ten speakers, and of 30 since 2026-12-29. That changed the form after a
 # failure, and the owner agreed to it (section 8.4, H).
-PIECES = {"proof": 8, "rehearsal": 12, "evaluation": 6, "calibration": 6, closed.CHECK: 12} | dict.fromkeys(
-    closed.NEXT, 4
-)
+PIECES = {
+    "proof": 8,
+    "rehearsal": 12,
+    "evaluation": 6,
+    "calibration": 6,
+    "check": 12,
+    closed.CHECK: 12,
+} | dict.fromkeys(closed.NEXT, 4)
 # Behind a codec every speaker is the first of so many mixes, each with other sentences. Ten speakers with one mix each
 # would say too little about somebody who is missing.
 MIXES = {"rehearsal": 6} | dict.fromkeys(closed.NEXT, 2)
@@ -51,6 +56,11 @@ def profiles(with_rig):
 REPORTED_ONLY = {("visqol", "rig-default", "bad_resampler")}
 
 
+# In recordings of Mumble, about all pieces together: {gate: what of trials.level_of_all() it asks for}. The second one
+# proves the first, with the same loss planted in every piece of both variants.
+LEVEL_GATES = {"median": "ok", "median_sees_4db": "softer_is_seen"}
+
+
 def expected(with_rig):
     """[(id, sort, profile, what)]: every gate of this mode, also those of the profiles that do not decide.
 
@@ -63,6 +73,8 @@ def expected(with_rig):
                 out.append((f"{'quiet' if f in trials.CONTROLS else 'found'}.{p}.{f}", "fault", p, f))
         if p in trials.OFFLINE:
             out += [(f"false_alarms.{p}.{k}", "alarms", p, k) for k in calibrate.KINDS]
+        else:
+            out += [(f"level.{p}.{what}", "level", p, what) for what in LEVEL_GATES]
         asked = [(m, f) for f in METRIC_FAULTS for m in MIN_DROP if (m, p, f) not in REPORTED_ONLY]
         out += [(f"{m}.drops_for.{p}.{f}", "drop", p, (m, f)) for m, f in asked]
     return out
@@ -82,7 +94,7 @@ def _offline_trials(split, codec, speaker, piece, names):
     m = trials.clean(case, lim["detectors"])
     who, key = {"profile": codec, "unit": speaker}, (codec, speaker, piece)
     beside = trials.level_once_more(case) if trials.NEED_THE_SAME_SPEECH & set(names) else None
-    context = lim["detectors"], lim["ranges"][codec], m["events"], trials.has_output(m), beside
+    context = lim["detectors"], lim["ranges"][codec], m, beside
     rows = [who | trials.fault_trial(case, n, key, *context) for n in names]
     return rows, clean_row(codec, m)
 
@@ -110,10 +122,10 @@ def _rig_trials(folder, run, part, other, names):
     speakers = {c["speaker"] for c in trials.part_clips(run, part)}
     if len(speakers) != 1:
         raise RigError(f"{folder}, part {part}: a trial counts for one speaker, but this part has {sorted(speakers)}")
-    who = {"profile": profile, "unit": speakers.pop()}
+    who = {"profile": profile, "unit": speakers.pop(), "piece": trials.piece_name(run, part)}
     key = (folder.parent.name, part)
     beside = trials.recorded_level(*other) if other and trials.NEED_THE_SAME_SPEECH & set(names) else None
-    context = lim["detectors"], lim["ranges"][profile], m["events"], trials.has_output(m), beside
+    context = lim["detectors"], lim["ranges"][profile], m, beside
     rows = [who | trials.fault_trial(case, n, key, *context) for n in names]
     return rows, clean_row(profile, m)
 
@@ -173,7 +185,7 @@ def tabulate(results, final=False):
     """{(profile, fault): counts, what they prove, and the first misses}"""
     table = {}
     for r in results:
-        new = {"found": 0, "trials": 0, "skipped": 0, "units": {}, "each": [0, 0], "ways": {}, "misses": []}
+        new = {"found": 0, "trials": 0, "skipped": 0, "units": {}, "each": [0, 0], "ways": {}, "apart": 0, "misses": []}
         t = table.setdefault((r["profile"], r["fault"]), new)
         if "skipped" in r:
             t["skipped"] += 1
@@ -188,6 +200,7 @@ def tabulate(results, final=False):
         if isinstance(r["evidence"], dict):
             for way, seen in r["evidence"].get("ways", {}).items():
                 t["ways"][way] = t["ways"].get(way, 0) + seen
+            t["apart"] += r["evidence"].get("apart", False)
         if not right and len(t["misses"]) < 5:
             t["misses"].append({k: r[k] for k in ("key", "marks", "evidence")})
     for (_, fault), t in table.items():
@@ -270,18 +283,43 @@ def _drop_gate(gate, scores, metric, fault):
     return gate | {"pass": drop >= MIN_DROP[metric], "value": round(drop, 3), "limit": MIN_DROP[metric]}
 
 
+def levels(results):
+    """{profile: what trials.level_of_all() says}, for the recordings of Mumble."""
+    found = {}
+    for r in results:
+        if r["profile"] not in trials.OFFLINE and r["fault"] in ("none", trials.LOSS_EVERYWHERE):
+            db = r["evidence"]["level_db"] if isinstance(r.get("evidence"), dict) else None
+            found.setdefault(r["profile"], {}).setdefault(r["fault"], []).append((r["piece"], db))
+    ranges = limits()["ranges"]
+    return {
+        p: trials.level_of_all(*(trials.by_piece(x.get(f, ())) for f in ("none", trials.LOSS_EVERYWHERE)), ranges[p])
+        for p, x in found.items()
+    }
+
+
+def _level_gate(gate, level, what):
+    if not level:
+        return _missing(gate)
+    value = level["median_db" if what == "median" else "softer_median_db"]
+    limit = f"{level['low']} to {level['high']} dB" if what == "median" else f"under {level['low']} dB"
+    return gate | {"pass": level[LEVEL_GATES[what]], "value": value, "limit": limit, "outside": level["outside"]}
+
+
 def gates(results, clean, drops, with_rig, repro=lambda *a: "", final=False):
     """Every gate, with its state: passed, failed, or unproven when too few speakers were there to prove it.
 
     In the `final` proof the last one does not exist: what is not proven has failed.
     """
     table, frozen, out = tabulate(results, final), limits()["false_alarms"]["codecs"], []
+    level = levels(results)
     for name, sort, profile, what in expected(with_rig):
         gate = {"id": name, "profile": profile, "decides": profile in DECIDING, "evidence": [], "repro": []}
         if sort == "fault":
             out.append(_fault_gate(gate, table.get((profile, what)), what, repro))
         elif sort == "alarms":
             out.append(_alarm_gate(gate, [c for c in clean if c["profile"] == profile], what, frozen[profile]))
+        elif sort == "level":
+            out.append(_level_gate(gate, level.get(profile), what))
         else:
             out.append(_drop_gate(gate, [d for d in drops if d["profile"] == profile], *what))
     return [{"state": "passed" if g["pass"] else "failed"} | g for g in out]
@@ -367,6 +405,7 @@ def run(recordings, split, speakers=None, workers=None):
         "recordings": [f.parent.name for f, _ in recordings],
         "gates": judged,
         "faults": [{"profile": p, "fault": f, **t} for (p, f), t in tabulate(results, final).items()],
+        "levels": levels(results),
         "not_covered": faults.NOT_COVERED,
         "clean": clean_table(clean),
         "clipping_ladder": {"samples": CUT, "found_of": clipping_ladder(results)},
