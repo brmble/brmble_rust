@@ -34,7 +34,8 @@ NOT_ON_NOISE = {n for n in faults.FAULTS if n.startswith("clipping_word")}
 @pytest.mark.parametrize("name", [n for n in faults.FAULTS if n not in trials.INFORMATION | NOT_ON_NOISE])
 def test_fault(case, name):
     same = trials.level_once_more(case)
-    r = trials.fault_trial(case, name, (0,), LIM["detectors"], RANGES, [], same_speech_db=same)
+    clean = analysis.analyse(case.ref, case.deg, LIM["detectors"])[1] | {"events": []}
+    r = trials.fault_trial(case, name, (0,), LIM["detectors"], RANGES, clean, same_speech_db=same)
     assert "skipped" not in r, r
     assert r["found"] == (name not in trials.CONTROLS), r
 
@@ -178,9 +179,63 @@ def test_the_level_is_judged_by_itself_and_beside_the_same_speech(case):
         assert not trials.judge("quiet_3db", [], m, RANGES)[0]
 
 
+def test_what_the_volume_control_of_mumble_does_to_one_piece_is_only_published(case):
+    """In a recording. Beside the same speech it stays an alarm, and so does a piece without any level."""
+    m = analysis.analyse(case.ref, case.deg, LIM["detectors"])[1] | {"level_beside_db": 0.0}
+    real, false = (RANGES | {"events_may_be_real": x} for x in (True, False))
+    for value in (RANGES["level_min_db"] - 1, RANGES["level_max_db"] + 1):
+        found, evidence = trials.judge("none", [], m | {"level_change_db": value}, real)
+        assert not found and evidence["real"]["level_change_db"]["value"] == evidence["level_db"] == value
+        assert trials.judge("none", [], m | {"level_change_db": value}, false)[0]
+        assert trials.judge("none", [], m | {"level_change_db": value, "level_beside_db": 2.0}, real)[0]
+    assert "level_change_db" in trials.judge("none", [], m | {"level_change_db": None}, real)[1]["run"]
+
+
+def test_a_piece_that_was_outside_the_range_proves_nothing_about_the_range(case):
+    """It is counted apart, and the loss still has to be found beside the same speech. Not so behind a codec."""
+    _, m = analysis.analyse(case.ref, case.deg, LIM["detectors"])
+    low, far = RANGES["level_min_db"], -RANGES["level_beside_db"] - 0.1
+    real, false = (RANGES | {"events_may_be_real": x} for x in (True, False))
+
+    def told(kind, before, beside, itself=low - 5):
+        now = m | {"level_change_db": itself, "level_beside_db": beside}
+        found, e = trials.judge("quiet_6db", [], now, kind, before)
+        return found, e["apart"], e["ways"]["by itself"]
+
+    assert told(real, low + 1, far) == (True, False, True)
+    assert told(real, low + 1, 0) == (False, False, True)  # both have to see it
+    assert told(real, low + 1, far, itself=low + 1) == (False, False, False)
+    for outside in (low - 0.1, RANGES["level_max_db"] + 0.1, None):
+        assert told(real, outside, far) == (True, True, False)
+        assert told(real, outside, 0) == (False, True, False)
+        assert told(false, outside, 0) == (False, False, True)
+
+
+def test_the_median_of_the_level_sees_a_loss_that_is_everywhere():
+    kind = {"level_min_db": 2.4, "level_max_db": 8.0}
+    good = {f"p{i}": 4.0 + 0.2 * (i % 10) for i in range(60)}  # median 4.9
+
+    def told(untouched, softer=None):
+        planted = {k: v - 4 for k, v in good.items()}
+        x = trials.level_of_all(untouched, planted if softer is None else softer, kind)
+        return x["ok"], x["softer_is_seen"], len(x["outside"])
+
+    assert told(good) == (True, True, 0)
+    assert told({k: v - 4 for k, v in good.items()}) == (False, True, 60)
+    assert told({k: v + 4 for k, v in good.items()})[0] is False
+    # What it cannot see, as the document says: fewer than half of the pieces.
+    some = {k: v - (6 if i < 12 else 0) for i, (k, v) in enumerate(good.items())}
+    assert told(some) == (True, True, 12)
+    # No level is as bad as silence, no loss that was planted is a loss that nobody saw, and nothing is no pass.
+    assert told({k: None if i < 31 else v for i, (k, v) in enumerate(good.items())}) == (False, True, 31)
+    assert told(good, dict.fromkeys(good)) == told(good, good) == told(good, {}) == (True, False, 0)
+    assert told(good, {"p0": 0.0})[1] is False
+    assert told({}, {})[:2] == (False, False)
+
+
 def test_nobody_can_forget_the_same_speech(case):
     """Without it the control is not quiet, and so the gate fails, instead of checking less in silence."""
-    context = LIM["detectors"], RANGES, []
+    context = LIM["detectors"], RANGES, trials.clean(case, LIM["detectors"])
     r = trials.fault_trial(case, "none", (0,), *context)
     assert r["found"] and "level_beside_db" in r["evidence"]["run"]
     same = trials.speech_level(case.ref, case.deg)
@@ -276,7 +331,7 @@ def test_one_case_by_itself_is_judged_as_in_the_self_test(case, monkeypatch, tmp
     assert cli.main(["trial", "gap_10ms", "/".join(map(str, key)), "--out", str(tmp_path)]) == cli.PASS
     assert len(asked) == 3 and set(asked) == {(case.codec, case.places, case.second)}
     got = json.loads((tmp_path / "trial.json").read_text())
-    base = trials.clean(case, lim["detectors"])["events"]
+    base = trials.clean(case, lim["detectors"])
     want = trials.fault_trial(replace(case), "gap_10ms", key, lim["detectors"], lim["ranges"][key[0]], base)
     assert got["found"] == want["found"] and got["marks"] == report.rounded(json.loads(json.dumps(want["marks"])))
     # What is measured is what a recording can hold, so the sound in the folder gives the same.

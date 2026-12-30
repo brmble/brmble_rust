@@ -1,9 +1,11 @@
 {
- "purpose": "Whether SLR83 has something that disturbs a measure, on its 6 speakers of the split check. docs/research/03, section 8.4, H",
+ "purpose": "Whether SLR83 has something that disturbs a measure, on its 5 speakers of the split check-2. The first check, on 6 others, failed. docs/research/03, section 8.4, H",
  "rule": "Of each piece: the worst of 60 calibration pieces and a fixed margin. Of the median: halfway between those pieces and the same with damage. See collection.py. noise_dbfs is the number of the rule itself. Written here before one file of SLR83 is measured, and never changed because of what comes out",
- "status": "agreed by the owner on 2026-12-30, before any of SLR83 was heard or measured. If the collection does not meet them, it is not used without him",
+ "status": "agreed by the owner on 2026-12-30: all but hum_dbfs before any of SLR83 was heard or measured, and hum_dbfs after the first check had failed. If the second check does not pass, SLR83 is not used any more",
+ "hum_dbfs": "Hum counts only when the same line of the mains is over hum_db and over hum_dbfs, with the speech at -26 dBFS. This limit was added on 2026-12-30, after the first check had failed. It lies halfway between the loudest line of the mains in 60 pieces of VCTK (-80.7) and the weakest of those pieces with a tone of 100 Hz at -70 dBFS (-74.4). It was chosen while we knew that the six speakers of the first check are under it",
  "limits": {
   "hum_db": 9.6,
+  "hum_dbfs": -77.6,
   "holes_percent": 2.0,
   "clips": 0,
   "noise_dbfs": -63.7,

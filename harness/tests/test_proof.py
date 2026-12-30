@@ -53,7 +53,7 @@ def recorded(split="proof"):
     return out
 
 
-REAL_RUN, REAL_REPORT = selftest.run, report.selftest_md
+REAL_RUN, REAL_REPORT, REAL_LIMITS = selftest.run, report.selftest_md, config.limits()
 
 
 def without_audio(missed=(), jobs_done=None):
@@ -65,7 +65,9 @@ def without_audio(missed=(), jobs_done=None):
             offline = f is selftest._offline_trials
             profile = job[1] if offline else f"rig-{job[1]['variant']}"
             unit = job[2] if offline else trials.part_clips(job[1], job[2])[0]["speaker"]
-            rows = [{"profile": profile, "unit": unit, "fault": x, "key": (str(n), 0), "marks": [], "evidence": {},
+            rows = [{"profile": profile, "unit": unit, "fault": x, "key": (str(n), 0), "marks": [],
+                     "piece": str(n),
+                     "evidence": {"level_db": 1.4 if x == trials.LOSS_EVERYWHERE else 5.4},
                      "found": (x in trials.CONTROLS) == ((label, n) in missed)} for x in job[-1]]  # fmt: skip
             counts = dict.fromkeys(calibrate.KINDS, 0)
             return rows, {"profile": profile, "hours": 0.01, "counts": counts, "events": []}
@@ -94,7 +96,8 @@ def result(status="pass"):
     mixed = {p: 256 if p.startswith("rig-") else 64 for p in selftest.profiles(True)}
     rows = [{"profile": p, "fault": f, "trials": n - 1, "skipped": 1} for p, mixes in mixed.items()
             for f, n in (dict.fromkeys(faults.FAULTS, 512) | dict.fromkeys(trials.TALKERS, mixes)).items()]  # fmt: skip
-    return {"status": status, "gates": gates, "faults": rows, "scored": mixed}
+    levels = {p: {"pieces": 512} for p in mixed if p.startswith("rig-")}
+    return {"status": status, "gates": gates, "faults": rows, "scored": mixed, "levels": levels}
 
 
 FIRST = closed.NEXT[0]
@@ -304,7 +307,7 @@ def test_the_proof_must_be_the_declared_one(ready, capsys, name):
 @pytest.mark.parametrize("what", ["another gate", "one decides no more", "both ways", "unknown"])
 def test_the_names_of_the_gates_are_declared_and_not_only_their_number(ready, monkeypatch, capsys, what):
     p = proof.plan()
-    assert (len(p["deciding"]), len(p["only_published"])) == (67, 103)
+    assert (len(p["deciding"]), len(p["only_published"])) == (69, 105)
     if what == "another gate":  # in the code, with the same numbers
         gates = [
             ("found.rig-tuned.nothing", *g[1:]) if g[0] == "found.rig-tuned.gap_10ms" else g
@@ -315,7 +318,7 @@ def test_the_names_of_the_gates_are_declared_and_not_only_their_number(ready, mo
         change(proof.path("proof"), plan=p | {"deciding": p["deciding"][1:]})
     elif what == "both ways":  # two profiles change places. That is more than two names, and as many
         monkeypatch.setattr(selftest, "DECIDING", ("rig-tuned", "codec-72k-10ms"))
-        assert len(proof.plan()["deciding"]) == 67
+        assert len(proof.plan()["deciding"]) == 69
     else:
         change(proof.path("proof"), plan=p | {"more": 1})
     refused(ready, capsys, "another plan: " + ("more" if what == "unknown" else "deciding"))
@@ -416,10 +419,11 @@ def test_the_real_self_test_of_the_whole_plan_ends_with_a_verdict(ready, monkeyp
     monkeypatch.setattr(selftest, "versions", dict)
     monkeypatch.setattr(selftest, "run_all", without_audio(missed, jobs))
     rates = {c: {"kinds": {k: {"upper_95_per_hour": 0.3} for k in calibrate.KINDS}} for c in trials.OFFLINE}
-    monkeypatch.setattr(selftest, "limits", lambda: {"false_alarms": {"codecs": rates}})
+    lim = {"false_alarms": {"codecs": rates}, "ranges": REAL_LIMITS["ranges"]}
+    monkeypatch.setattr(selftest, "limits", lambda: lim)
     assert cli.main(["proof"]) == code
     a = attempts()[0]
-    assert a["result"] == {cli.PASS: "pass", cli.FAILED: "fail"}[code] and a["gates"] == 170
+    assert a["result"] == {cli.PASS: "pass", cli.FAILED: "fail"}[code] and a["gates"] == 174
     assert bool(a["failed"]) == (code == cli.FAILED)
     # 64 speakers with 8 pieces in 3 settings, in 4 jobs each. In the rig 4 recordings of 2 pieces, in 2 variants.
     assert jobs == {"offline faults": 64 * 8 * 3 * 4, "talkers": 64 * 3, "perceptual scores": 64 * 3,
@@ -437,7 +441,8 @@ def test_the_real_self_test_of_the_whole_rehearsal_ends_with_a_verdict(unrehears
     monkeypatch.setattr(selftest, "versions", dict)
     monkeypatch.setattr(selftest, "run_all", without_audio(missed, jobs))
     rates = {c: {"kinds": {k: {"upper_95_per_hour": 0.3} for k in calibrate.KINDS}} for c in trials.OFFLINE}
-    monkeypatch.setattr(selftest, "limits", lambda: {"false_alarms": {"codecs": rates}})
+    lim = {"false_alarms": {"codecs": rates}, "ranges": REAL_LIMITS["ranges"]}
+    monkeypatch.setattr(selftest, "limits", lambda: lim)
     assert cli.main(["rehearsal"]) == {"pass": cli.PASS, "fail": cli.FAILED}[want]
     # 30 speakers with 4 pieces, and 2 mixes of each behind a codec. In the rig 2 recordings of 2 pieces.
     assert jobs == {"offline faults": 30 * 4 * 3 * 4, "talkers": 30 * 2 * 3, "perceptual scores": 30 * 3,
@@ -587,7 +592,8 @@ def rehearsal_result(missed=(), failed=(), skipped=0):
         gates.append({"id": name, "profile": p, "decides": p in selftest.DECIDING, "state": state, "repro": [],
                       "pass": state == "passed", "value": "1/2", "limit": 1})  # fmt: skip
     scored = {p: n for p, (*_, n) in planned.items()}
-    return {"status": selftest.FEW, "gates": gates, "faults": rows, "scored": scored}
+    levels = {p: {"pieces": n} for p, (n, *_) in planned.items() if p.startswith("rig-")}
+    return {"status": selftest.FEW, "gates": gates, "faults": rows, "scored": scored, "levels": levels}
 
 
 TUNED, OURS = selftest.DECIDING
@@ -648,8 +654,17 @@ def test_the_rehearsal_must_be_the_declared_one(unrehearsed, monkeypatch, capsys
         proof.run(FIRST)
 
 
+def test_the_median_of_the_level_needs_every_planned_piece():
+    r = rehearsal_result()
+    proof.check_result(r, FIRST)
+    r["levels"][TUNED]["pieces"] -= 1
+    with pytest.raises(proof.ProofError, match="median of the level is not over the planned pieces"):
+        proof.check_result(r, FIRST)
+
+
 def test_every_rehearsal_has_its_own_speakers_and_120_pieces():
-    who = {s: set(corpus.speakers(s)) for s in ("calibration", "evaluation", "proof", *closed.REHEARSALS, "check")}
+    lists = ("calibration", "evaluation", "proof", *closed.REHEARSALS, *closed.CHECKS)
+    who = {s: set(corpus.speakers(s)) for s in lists}
     assert sum(map(len, who.values())) == len(set().union(*who.values()))
     assert {s: len(who[s]) for s in closed.REHEARSALS} == {"rehearsal": 10} | dict.fromkeys(closed.NEXT, 30)
     for s in closed.REHEARSALS:
@@ -750,18 +765,18 @@ def test_a_count_without_every_codec_and_detector_is_no_count(ready, capsys):
         [{"result": "fail"}],
         [{"result": "fail"}, {}],  # not again until it passes
         [{"instrument": "another"}],
+        [{"result": None}],  # stopped halfway
         [{"limits_sha256": "of other limits"}],
     ],
 )
 def test_no_rehearsal_without_a_check_that_was_passed(unrehearsed, capsys, outcomes):
     file = proof.path(closed.CHECK)
     change(file, attempts=[checked(**o) for o in outcomes])
-    for nothing in (None, "", "go on"):  # a decision has a date
-        change(file, owner_decision=nothing)
-        assert cli.main(["rehearsal"]) == cli.BROKEN and "harness collection" in capsys.readouterr().err
+    says = proof.DROPPED if any(o.get("result") == "fail" for o in outcomes) else "harness collection"
+    for decision in (None, "2027-01-02: with this collection all the same"):  # it was agreed that this opens nothing
+        change(file, owner_decision=decision)
+        assert cli.main(["rehearsal"]) == cli.BROKEN and says in capsys.readouterr().err
     assert unrehearsed[0] == []
-    change(file, owner_decision="2027-01-02: with this collection all the same")
-    assert proof.next_rehearsal() == FIRST
 
 
 def test_a_check_counts_only_with_the_limits_that_were_declared(unrehearsed):
@@ -788,7 +803,9 @@ def test_a_new_count_is_held_against_the_frozen_one(ready, capsys):
 def test_the_declaration_fits_the_repository(split):
     """A change of speech, plan or limits after the declaration must be visible as a change of the declaration."""
     d = proof.declared(split)
-    assert d["speech_sha256"] == proof.speech_sha256(split) and d["plan"] == proof.plan(split)
+    assert d["speech_sha256"] == proof.speech_sha256(split)
+    # What has a verdict stays as it was declared then, also when a gate comes later.
+    assert proof.verdict(d) or d["plan"] == proof.plan(split)
     # None until the limits are frozen, and then nobody can give the proof.
     assert proof.verdict(d) or d["limits_sha256"] in (None, proof.limits_sha256())
     assert set(d) >= {"side_by_side", "workers", "attempts"}
