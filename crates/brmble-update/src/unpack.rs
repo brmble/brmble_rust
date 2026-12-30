@@ -8,6 +8,9 @@ use std::io::{Cursor, Read};
 
 use zip::ZipArchive;
 
+use crate::Version;
+use crate::signed::{self, Key};
+
 /// What the program is called in the zip, and in its folder.
 pub const PROGRAM: &str = "Brmble.exe";
 
@@ -96,6 +99,17 @@ fn unpack_up_to(zip: &[u8], largest: usize) -> Result<Vec<File>, Wrong> {
         return Err(Wrong::NoProgram);
     }
     Ok(files)
+}
+
+/// Whether an update to this version would work: the signed file, and everything about the zip. The program in
+/// a zip asks this about itself before the release is published.
+pub fn check_release(file: &[u8], zip: &[u8], key: &Key, version: Version) -> Result<(), String> {
+    let signed = signed::Zip::of_version(file, key, version);
+    let signed = signed.map_err(|refusal| refusal.to_string())?;
+    if !signed.is(zip) {
+        return Err("the zip is another one than the signed one".into());
+    }
+    unpack(zip).map(drop).map_err(|wrong| wrong.to_string())
 }
 
 /// Whether a new version may bring a file with this name.

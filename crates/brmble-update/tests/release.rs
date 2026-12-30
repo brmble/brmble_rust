@@ -1,0 +1,301 @@
+//! Runs the lines with which the workflow for releases signs and publishes, with a key of this test and without GitHub. So
+//! whoever changes them hears here whether a program would still take what comes out, and what is published when.
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+use brmble_update::Version;
+use brmble_update::signed::{Key, Refusal, Zip};
+
+const TAG: &str = "v0.1.0-test.15";
+
+fn workflow() -> String {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap()
+}
+
+/// The lines under `run: |` of this step.
+fn script(step: &str) -> String {
+    let workflow = workflow();
+    let name = format!("- name: {step}\n");
+    let (_, step) = workflow.split_once(&name).expect("no such step");
+    let (_, lines) = step.split_once("        run: |\n").expect("no lines");
+    let lines = lines
+        .lines()
+        .map_while(|line| line.strip_prefix("          "));
+    let script: Vec<_> = lines.collect();
+    assert!(script.len() > 10, "{script:?}");
+    script.join("\n")
+}
+
+/// An empty folder that disappears again.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let folder =
+            std::env::temp_dir().join(format!("brmble-sign-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        Self(folder)
+    }
+
+    fn write(&self, name: &str, contents: &[u8]) {
+        fs::write(self.0.join(name), contents).unwrap();
+    }
+
+    fn write_hash(&self) {
+        let line = format!("sha256sum Brmble-{TAG}.zip > Brmble-{TAG}.zip.sha256");
+        let mut command = Command::new("bash");
+        command.args(["-c", &line]).current_dir(&self.0);
+        assert!(command.status().unwrap().success());
+    }
+
+    fn sign(&self, secret: &str) -> Output {
+        let mut command = Command::new("bash");
+        command
+            .args(["-e", "-c", &script("Sign")])
+            .current_dir(&self.0);
+        command.env("NAME", TAG).env("KEY", secret);
+        command.output().unwrap()
+    }
+
+    /// What was asked of GitHub, and whether the step went well. GitHub refuses what begins with `refuses`.
+    fn publish(&self, refuses: &str) -> (Vec<String>, bool) {
+        let gh =
+            "gh() { echo \"$*\" >> asked; [ -z \"$REFUSES\" ] || [[ \"$*\" != \"$REFUSES\"* ]]; }";
+        let mut command = Command::new("bash");
+        let lines = format!("{gh}\n{}", script("Publish"));
+        command.args(["-e", "-c", &lines]).current_dir(&self.0);
+        command.env("NAME", TAG).env("REFUSES", refuses);
+        command.env("GH_REPO", "a/b").env("GITHUB_SHA", "c0de");
+        let went_well = command.output().unwrap().status.success();
+        let asked = fs::read_to_string(self.0.join("asked")).unwrap_or_default();
+        (asked.lines().map(Into::into).collect(), went_well)
+    }
+
+    fn signed(&self) -> Vec<u8> {
+        fs::read(self.0.join(format!("Brmble-{TAG}.update"))).unwrap()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn openssl(arguments: &[&str], input: &str) -> Vec<u8> {
+    use std::io::Write;
+
+    let mut command = Command::new("openssl");
+    command
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    output.stdout
+}
+
+/// Made in the same way as the real one.
+fn key() -> (String, Key) {
+    let secret = String::from_utf8(openssl(&["genpkey", "-algorithm", "ed25519"], "")).unwrap();
+    let public = openssl(&["pkey", "-pubout", "-outform", "DER"], &secret);
+    (secret, *public.last_chunk().unwrap())
+}
+
+#[test]
+fn a_program_takes_what_the_workflow_signs() {
+    let (folder, (secret, public)) = (Folder::new("good"), key());
+    let zip = vec![0x5a; 1_234_567];
+    folder.write(&format!("Brmble-{TAG}.zip"), &zip);
+    folder.write(&format!("Brmble-{TAG}.zip.sha256"), b"not looked at");
+    let output = folder.sign(&secret);
+    assert!(output.status.success(), "{output:?}");
+
+    let (file, version) = (folder.signed(), Version::from_tag(TAG).unwrap());
+    let signed = Zip::of_version(&file, &public, version).unwrap();
+    assert_eq!((signed.version(), signed.size()), (version, 1_234_567));
+    assert!(signed.is(&zip));
+    let (_, another) = key();
+    let found = Zip::of_version(&file, &another, version);
+    assert_eq!(found, Err(Refusal::Signature));
+
+    // Nothing of the key is in the log or on the disk.
+    let lines: Vec<_> = secret
+        .lines()
+        .filter(|line| !line.starts_with('-'))
+        .collect();
+    let mut texts = vec![output.stdout, output.stderr];
+    for entry in fs::read_dir(&folder.0).unwrap() {
+        texts.push(fs::read(entry.unwrap().path()).unwrap());
+    }
+    for text in texts {
+        let text = String::from_utf8_lossy(&text);
+        assert!(!lines.iter().any(|line| text.contains(line)));
+    }
+}
+
+#[test]
+fn nothing_is_signed_if_the_zip_is_not_the_only_one_or_the_key_is_wrong() {
+    let (secret, _) = key();
+    for (name, zips, secret) in [
+        ("another", vec!["Brmble-v0.1.0-test.14.zip"], &secret[..]),
+        ("two", vec!["Brmble-v0.1.0-test.15.zip", "a.zip"], &secret),
+        ("none", vec![], &secret),
+        ("no-key", vec!["Brmble-v0.1.0-test.15.zip"], ""),
+    ] {
+        let folder = Folder::new(name);
+        for zip in zips {
+            folder.write(zip, b"zip");
+        }
+        assert!(!folder.sign(secret).status.success(), "{name}");
+        let made = folder.0.join(format!("Brmble-{TAG}.update"));
+        assert!(!made.exists(), "{name}");
+    }
+}
+
+/// A folder with everything that the last job gets.
+fn signed_release(name: &str) -> Folder {
+    let (folder, zip) = (Folder::new(name), format!("Brmble-{TAG}.zip"));
+    folder.write(&zip, b"the zip");
+    assert!(folder.sign(&key().0).status.success());
+    folder.write_hash();
+    folder
+}
+
+#[test]
+fn a_release_has_its_tag_first_and_then_all_three_files() {
+    let folder = signed_release("publish");
+    let (asked, went_well) = folder.publish("");
+    assert!(went_well);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    let tag = format!("api repos/a/b/git/refs -f ref=refs/tags/{TAG} -f sha=c0de");
+    assert!(asked[0].starts_with(&tag), "{asked:?}");
+    let files = format!(" Brmble-{TAG}.zip Brmble-{TAG}.zip.sha256 Brmble-{TAG}.update");
+    let release = format!("release create {TAG} --verify-tag --prerelease ");
+    assert!(
+        asked[1].starts_with(&release) && asked[1].ends_with(&files),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn nothing_is_published_without_a_signed_file_for_this_very_zip() {
+    let update = format!("Brmble-{TAG}.update");
+    let zip = format!("Brmble-{TAG}.zip");
+    let folder = signed_release("missing");
+    fs::remove_file(folder.0.join(&update)).unwrap();
+    assert_eq!(folder.publish(""), (vec![], false));
+    // The hash next to it is right, but this is not the zip that was signed.
+    let folder = signed_release("other-zip");
+    folder.write(&zip, b"another");
+    folder.write_hash();
+    assert_eq!(folder.publish(""), (vec![], false));
+    let folder = signed_release("other-hash");
+    folder.write(&zip, b"another");
+    assert_eq!(folder.publish(""), (vec![], false));
+    let folder = signed_release("other-version");
+    let signed = String::from_utf8(folder.signed()).unwrap();
+    folder.write(&update, signed.replace("test.15", "test.14").as_bytes());
+    assert_eq!(folder.publish(""), (vec![], false));
+}
+
+/// Somebody starts the last job again. That needs no new approval, and the signed files are still there.
+#[test]
+fn a_release_that_was_deleted_stays_away_as_long_as_its_tag_is_there() {
+    let folder = signed_release("deleted");
+    assert!(folder.publish("").1);
+    // The release is deleted, and its tag is not. So GitHub refuses to make that one.
+    fs::remove_file(folder.0.join("asked")).unwrap();
+    let (asked, went_well) = folder.publish("api repos/a/b/git/refs ");
+    assert!(!went_well && asked.len() == 1, "{asked:?}");
+    assert!(
+        asked[0].contains(&format!("ref=refs/tags/{TAG} ")),
+        "{asked:?}"
+    );
+    // Without its tag the same files go out once more.
+    fs::remove_file(folder.0.join("asked")).unwrap();
+    let (asked, went_well) = folder.publish("");
+    assert!(went_well && asked.len() == 2, "{asked:?}");
+}
+
+/// A release with this number is there already, or GitHub refuses the release after its tag.
+#[test]
+fn a_tag_that_is_there_stays_as_it_is() {
+    let folder = signed_release("again");
+    let (asked, went_well) = folder.publish("api ");
+    assert!(!went_well && asked.len() == 1, "{asked:?}");
+    let folder = signed_release("half");
+    let (asked, went_well) = folder.publish("release ");
+    assert!(!went_well && asked.len() == 2, "{asked:?}");
+}
+
+/// The workflow has no key of its own to compare with: the program that was built has the only one.
+#[test]
+fn the_program_itself_checks_what_was_signed() {
+    let workflow = workflow();
+    let start = workflow.find("\n  verify:\n").unwrap();
+    let end = workflow.find("\n  publish:\n").unwrap();
+    assert!(
+        workflow[start..end]
+            .contains("'--check-update', \"Brmble-$env:NAME.update\", \"Brmble-$env:NAME.zip\"")
+    );
+    let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../brmble-app/src/update.rs");
+    let app = fs::read_to_string(app).unwrap();
+    let (_, key) = app.split_once("\nconst KEY: &str = \"").unwrap();
+    let key = key.split('"').next().unwrap();
+    assert!(brmble_update::signed::key(key).is_some() && !workflow.contains(key));
+}
+
+/// What keeps the key where it is. Nothing here can see the settings of the repository, only what the workflow asks for.
+#[test]
+fn only_one_step_sees_the_key() {
+    let workflow = workflow();
+    assert_eq!(workflow.matches("secrets.").count(), 1);
+    let start = workflow.find("\n  sign:\n").unwrap();
+    let end = workflow.find("\n  verify:\n").unwrap();
+    let job = &workflow[start..end];
+    for part in [
+        "secrets.UPDATE_KEY",
+        "    environment: release\n",
+        "    permissions: {}\n",
+        "    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'\n",
+    ] {
+        assert!(job.contains(part), "{part}");
+    }
+    assert!(!job.contains("checkout"));
+    // Nothing is published that the program itself did not check.
+    assert!(workflow.contains("\n  publish:\n    needs: verify\n"));
+    assert!(workflow.contains("\n  verify:\n    needs: sign\n"));
+}
+
+/// A tag can be moved to other code. `build` makes what is signed, and `publish` may change the repository, so this is about
+/// all jobs.
+#[test]
+fn every_action_is_fixed_to_a_commit() {
+    let workflow = workflow();
+    let lines = workflow
+        .lines()
+        .map(|line| line.trim_start_matches([' ', '-']));
+    let actions: Vec<_> = lines
+        .filter_map(|line| line.strip_prefix("uses:"))
+        .collect();
+    assert_eq!(actions.len(), workflow.matches("uses:").count());
+    assert!(actions.len() > 5, "{actions:?}");
+    for action in actions {
+        let commit = action.split(['@', ' ']).nth(2).unwrap_or_default();
+        let is_commit = commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+        assert!(is_commit, "{action}");
+    }
+}

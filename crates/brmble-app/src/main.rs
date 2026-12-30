@@ -12,7 +12,8 @@
 //! shows a made-up scene, and then nothing is read, written or connected.
 //!
 //! `--updated-from VERSION` and `--update-failed VERSION` come from another version of the program, see
-//! `brmble_update::swap`.
+//! `brmble_update::swap`. `--check-update FILE ZIP` opens no window: it says whether this version is signed as
+//! that file says. The workflow for releases asks that before it publishes anything.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::process::ExitCode;
@@ -46,6 +47,15 @@ fn run() -> Result<(), String> {
     use brmble_app::{demo, link, update, view, worker};
     use brmble_client::storage::Dpapi;
 
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments
+        .next()
+        .is_some_and(|first| first == "--check-update")
+    {
+        let files = arguments.next().zip(arguments.next());
+        let (file, zip) = files.ok_or("--check-update needs a file and a zip")?;
+        return update::check(file.as_ref(), zip.as_ref());
+    }
     let options = options(std::env::args().skip(1))?;
     let failed = |error| format!("the worker does not start: {error}");
     if let Some(scene) = options.demo {

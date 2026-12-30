@@ -3,6 +3,10 @@ name: Test release
 # Builds the program for Windows and puts it on GitHub as a pre-release, for a test with friends. Somebody starts it by
 # hand on `main` and fills in nothing: Actions, "Test release", "Run workflow". The number is that of the run, so some
 # numbers are skipped. The release has the text of .github/release/README.txt, and so has the zip.
+#
+# The job "sign" waits until somebody allows this one version. Every Brmble that is out there trusts what it signs, and
+# puts it in its own place. So the key is only in the environment "release", which is open for main alone. All steps, and
+# what to do if something goes wrong, are in .github/release/RELEASING.md.
 on:
   workflow_dispatch:
   # Shows the zip after a change of the release itself, as an artifact of the run. This publishes nothing.
@@ -18,6 +22,7 @@ env:
   # With the version in Cargo.toml. The build compares them.
   NAME: v0.1.0-${{ github.event_name == 'workflow_dispatch' && 'test' || 'pr' }}.${{ github.run_number }}
 
+# Every action is fixed to one commit, because a tag can be moved to other code.
 jobs:
   build:
     runs-on: windows-latest
@@ -44,7 +49,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
 
@@ -60,6 +65,8 @@ jobs:
           $version = (cargo pkgid --locked -p brmble-app) -replace '.*[#@]'
           if (-not $env:NAME.StartsWith("v$version-")) { throw "Cargo.toml has version $version, and not $env:NAME" }
           $env:BRMBLE_BUILD = "$env:NAME, commit $($env:GITHUB_SHA.Substring(0, 7))"
+          # Only with this the program looks for new versions. The zip of a pull request does not.
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:BRMBLE_RELEASE = $env:NAME }
           cargo build --release --locked -p brmble-app --target x86_64-pc-windows-msvc
           New-Item -ItemType Directory zip/licences, out | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/brmble-app.exe zip/Brmble.exe
@@ -125,8 +132,8 @@ jobs:
           Set-Content -Path "out/$zip.sha256" -Value "$hash  $zip`n" -NoNewline
           Get-ChildItem -Recurse -File zip, out | Format-Table Length, FullName -AutoSize
 
-      # What a friend does first. After ten seconds this looks once for a TCP connection, and for nothing else on the
-      # network.
+      # What a friend does first, who does not want to hear about new versions. This looks for TCP connections, and for
+      # nothing else on the network.
       - name: Start it from the zip
         run: |
           $user = "$env:RUNNER_TEMP/user"
@@ -134,52 +141,150 @@ jobs:
           Expand-Archive "out/Brmble-$env:NAME.zip" "$user/Brmble"
           $env:LOCALAPPDATA = "$user/Local"
           $env:APPDATA = "$user/Roaming"
+          New-Item -ItemType Directory "$user/Local/Brmble Voice" | Out-Null
+          Set-Content -Path "$user/Local/Brmble Voice/settings.json" -Value '{"no_update_check": true}'
           $app = Start-Process "$user/Brmble/Brmble.exe" -PassThru
           $null = $app.Handle # Without this there is no exit code later.
-          Start-Sleep 10
+          foreach ($second in 1..40) {
+            Start-Sleep 1
+            if (Get-NetTCPConnection -OwningProcess $app.Id -ErrorAction SilentlyContinue) {
+              throw "It has a TCP connection after $second seconds"
+            }
+          }
           $app.Refresh()
           if ($app.HasExited) { throw "It ended by itself with code $($app.ExitCode)" }
           if ($app.MainWindowTitle -ne 'Brmble') { throw "Its window has the title '$($app.MainWindowTitle)'" }
           if (-not $app.Responding) { throw 'Its window does not answer' }
           if (-not (Test-Path "$user/Local/Brmble Voice/lock")) { throw 'It keeps its data somewhere else' }
-          if (Get-NetTCPConnection -OwningProcess $app.Id -ErrorAction SilentlyContinue) {
-            throw 'It has a TCP connection after ten seconds'
-          }
           $null = $app.CloseMainWindow()
           if (-not $app.WaitForExit(10000)) { throw 'It goes on without a window' }
           if ($app.ExitCode -ne 0) { throw "It ended with code $($app.ExitCode)" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release
           path: out/
           if-no-files-found: error
 
-  # Only this job can change something on GitHub. So it runs nothing of this repository or of a crate: it takes the
-  # files of the job above and makes the release from them.
-  publish:
+  # Only this job sees the key, and only in one step. It runs nothing of this repository, of a crate or of the job above,
+  # and believes nothing that the job above says about the zip. The test crates/brmble-update/tests/release.rs runs the
+  # lines of that step with a key of its own.
+  sign:
     needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+      - name: Sign
+        env:
+          KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          set -euo pipefail
+          zip="Brmble-$NAME.zip"
+          if [ "$(ls ./*.zip)" != "./$zip" ]; then
+            echo "::error::There has to be one zip, and that is $zip"
+            exit 1
+          fi
+          {
+            echo "brmble update 1"
+            echo "version ${NAME#v}"
+            echo "file $zip"
+            echo "size $(stat -c %s "$zip")"
+            echo "sha256 $(sha256sum < "$zip" | cut -d ' ' -f 1)"
+          } > lines
+          openssl pkeyutl -sign -rawin -inkey <(printf '%s\n' "$KEY") -in lines -out signature
+          {
+            cat lines
+            echo "signature $(od -An -v -tx1 signature | tr -d ' \n')"
+          } > "Brmble-$NAME.update"
+          cat "Brmble-$NAME.update"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signed
+          path: Brmble-*.update
+          if-no-files-found: error
+
+  # The program that was built looks at what was signed, with the key that is in it. Then it starts as after an update.
+  # If the two halves of the key do not belong together, nothing is published.
+  verify:
+    needs: sign
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: signed
+      - run: |
+          $user = "$env:RUNNER_TEMP/user"
+          New-Item -ItemType Directory "$user/Local/Brmble Voice", "$user/Roaming" | Out-Null
+          Expand-Archive "Brmble-$env:NAME.zip" "$user/Brmble"
+          $program = "$user/Brmble/Brmble.exe"
+          $check = Start-Process $program -PassThru -Wait -RedirectStandardError said.txt `
+            -ArgumentList '--check-update', "Brmble-$env:NAME.update", "Brmble-$env:NAME.zip"
+          if ($check.ExitCode -ne 0) { throw "It would not take this update: $(Get-Content -Raw said.txt)" }
+
+          $env:LOCALAPPDATA = "$user/Local"
+          $env:APPDATA = "$user/Roaming"
+          Set-Content -Path "$user/Local/Brmble Voice/settings.json" -Value '{"no_update_check": true}'
+          $app = Start-Process $program -PassThru -RedirectStandardOutput word.txt `
+            -ArgumentList '--updated-from', '0.0.1'
+          $null = $app.Handle # Without this there is no exit code later.
+          $wanted = "ready $($env:NAME.Substring(1))"
+          foreach ($second in 1..60) {
+            Start-Sleep 1
+            $word = "$(Get-Content -Raw word.txt)".Trim()
+            if ($word) { break }
+          }
+          if ($word -ne $wanted) { throw "The version before would wait for '$wanted', and not for '$word'" }
+          $null = $app.CloseMainWindow()
+          if (-not $app.WaitForExit(10000)) { throw 'It goes on without a window' }
+          if ($app.ExitCode -ne 0) { throw "It ended with code $($app.ExitCode)" }
+
+  # Only this job can change something on GitHub. So it runs nothing of this repository or of a crate: it takes the
+  # files of the jobs above and makes the release from them.
+  publish:
+    needs: verify
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release
-      - env:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: signed
+      # The test crates/brmble-update/tests/release.rs runs these lines too, with a GitHub that is not there.
+      - name: Publish
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           sha256sum --check "Brmble-$NAME.zip.sha256"
+          # The program checked the signature. This is about these files still being the same ones.
+          hash=$(sha256sum < "Brmble-$NAME.zip" | cut -d ' ' -f 1)
+          if ! grep -qx "sha256 $hash" "Brmble-$NAME.update" || ! grep -qx "version ${NAME#v}" "Brmble-$NAME.update"; then
+            echo "::error::Brmble-$NAME.update is not about this zip"
+            exit 1
+          fi
           # The tag comes first, on the commit that was built. GitHub refuses this if the tag exists already.
           if ! gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$NAME" -f sha="$GITHUB_SHA" --silent; then
             echo "::error::No release, see the line above. If the tag $NAME exists: start a new run, and not this one"
             exit 1
           fi
           if ! gh release create "$NAME" --verify-tag --prerelease --title "Brmble $NAME" \
-            --notes-file README.txt "Brmble-$NAME.zip" "Brmble-$NAME.zip.sha256"; then
+            --notes-file README.txt "Brmble-$NAME.zip" "Brmble-$NAME.zip.sha256" "Brmble-$NAME.update"; then
             echo "::error::The tag $NAME is there, but its release is not complete. Start a new run, which takes" \
               "the next number. Then delete this tag, and its release if there is one"
             exit 1

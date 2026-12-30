@@ -7,7 +7,7 @@ This is an early test version for Windows 10 and 11, 64-bit. Expect that things 
 Start
 -----
 
-1. Unzip everything into a new folder, and start Brmble.exe. There is no installer, and no automatic update.
+1. Unzip everything into a new folder, and start Brmble.exe. There is no installer.
 2. Windows can say "Windows protected your PC", because the program is not signed. Click "More info", then "Run anyway".
    Do that only if the file comes from https://github.com/brmble/brmble_rust/releases
    If there is no such button, do not switch off your protection. Then this test is not for that PC.
@@ -19,6 +19,28 @@ Start
 
 Others hear you as soon as you are connected and speak. In the settings you can choose to hold a key instead.
 "Mute" stops the sending. The microphone stays in use until you leave, also while you are muted.
+
+New versions
+------------
+
+New: Brmble says when there is a new version, and gets it if you click "Update". This began after test.34. Do you have
+that one or an older one? Then it never says anything, and you download this version by hand, as before.
+
+- At its start and every 3 hours, Brmble asks GitHub which versions there are. GitHub then sees your network address,
+  as with every page that you open there. Brmble sends nothing else about you. Windows can also ask the company that
+  made GitHub's certificate whether that is still good, and then they see your address too.
+  To switch this off: "New versions of Brmble" in the settings. Brmble remembers that and then asks nothing at all. The
+  very first time, it has asked before you get there.
+- By itself, Brmble only gets the list of versions and a small signed file about the newest one, also during a call. The
+  new version itself is not downloaded before you click "Update", and nothing is replaced before you click "Restart".
+  During a call you cannot click that. If you connect during the download, it stops.
+- Brmble only takes a file that we signed.
+- If you have two copies of Brmble in one folder, update only one of them at a time.
+- If the new version does not start, the old one comes back by itself and says so.
+- Did the PC lose its power in the middle, and Brmble.exe is gone or does not start? Then look in the folder
+  "Brmble update" next to it. The version from before is there as old.exe. Delete Brmble.exe if there is one, move
+  old.exe to its place, and give it the name Brmble.exe. If there is no such file, download Brmble again. Your settings
+  are in another folder and stay.
 
 If you already use the old Brmble or Mumble on that server
 ----------------------------------------------------------
