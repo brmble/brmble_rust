@@ -403,6 +403,14 @@ impl Chat {
         self.asked.remove(&Kind::Page);
     }
 
+    /// Nobody waits for the rights any more. If they were not here yet, they have to be asked again, and until then what
+    /// waits for them is not for us.
+    fn give_up_access(&mut self) {
+        if self.asks_access() {
+            self.ask_access();
+        }
+    }
+
     fn asks_access(&self) -> bool {
         self.access.is_old
             || !self.access.questions.is_empty()
@@ -461,6 +469,7 @@ impl Chat {
     /// The program ends. From now on only the read positions leave, without a pause between them.
     pub fn close(&mut self) {
         self.closes = true;
+        self.give_up_access();
         self.asked.retain(|kind, _| *kind == Kind::Read);
     }
 
@@ -843,6 +852,12 @@ impl Chat {
 
     /// `status` is the number of HTTP. A redirect is an error too: it would lead to somebody else.
     pub fn on_answer(&mut self, now: Time, ticket: Ticket, status: u16, body: &[u8]) {
+        self.take_answer(now, ticket, status, body);
+        // It can be the last one about the rights. This cannot wait for the next question: another answer can come first.
+        self.end_check(now);
+    }
+
+    fn take_answer(&mut self, now: Time, ticket: Ticket, status: u16, body: &[u8]) {
         let Some(request) = self.take(ticket) else {
             return;
         };
@@ -933,6 +948,7 @@ impl Chat {
                     self.stop = Some(Stop::TokenRefused);
                 }
                 self.needs_token = true;
+                self.give_up_access();
                 self.asked.clear();
             }
             // The server will not change its mind.
@@ -1098,7 +1114,9 @@ impl Chat {
         let us = login.user.clone();
         let is_wanted = |id: &str| {
             let is_allowed = self.places.get(id).is_some_and(|place| place.is_allowed);
-            is_allowed && asked.iter().any(|room| room == id)
+            // News for a room that was emptied in the meantime begins after what it lost.
+            let has_rest = is_first || self.synced.contains(id);
+            is_allowed && has_rest && asked.iter().any(|room| room == id)
         };
         let (sync, others) = Sync::parse(body, &login.bot, is_wanted)?;
         self.is_doubtful = false;
@@ -1112,7 +1130,9 @@ impl Chat {
             place.room.compare(&self.positions);
         }
         if is_first {
-            self.synced = asked.iter().cloned().collect();
+            // Of the others nothing was read. If we may read one again later, it needs all of it.
+            let read = self.allowed().map(|(id, _)| id);
+            self.synced = read.filter(|id| asked.contains(id)).cloned().collect();
         }
         self.since = Some(sync.next);
         for id in others {
