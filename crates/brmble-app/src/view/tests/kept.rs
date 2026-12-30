@@ -385,6 +385,67 @@ fn a_message_says_when_it_was_and_what_became_of_it(cx: &mut TestAppContext) {
     assert_eq!((buttons("Send again"), buttons("Change")), (2, 3));
 }
 
+/// It is there from the start, and the server says a moment later what it has. The window hears of that before it draws
+/// it.
+#[gpui::test]
+fn what_was_not_drawn_is_not_read(cx: &mut TestAppContext) {
+    comes_later(Keeper::Server { works: false }, cx);
+}
+
+/// The chat works, and this channel comes in later.
+#[gpui::test]
+fn what_was_not_drawn_of_a_new_room_is_not_read(cx: &mut TestAppContext) {
+    comes_later(Keeper::Server { works: true }, cx);
+}
+
+fn comes_later(before: Keeper, cx: &mut TestAppContext) {
+    let mut kept = Kept::new(cx);
+    kept.chat().set_history(HERE, None);
+    kept.chat().set_keeper(before);
+    kept.chat().receive(ReceivedText {
+        from: TextFrom::User(Author {
+            session: 1,
+            name: "Fennel".into(),
+            hash: None,
+        }),
+        place: TextPlace::Private,
+        text: "psst".into(),
+        pictures: 0,
+        cut: false,
+    });
+    kept.bench.publish();
+    kept.bench.click("show-chat");
+    kept.bench.wait(LOOK);
+    let read = |kept: &mut Kept| {
+        let asked = kept.bench.intents().into_iter();
+        let read = asked.filter_map(|intent| match intent {
+            Intent::Read { seen, .. } => Some(seen),
+            _ => None,
+        });
+        read.collect::<Vec<_>>()
+    };
+    let before = read(&mut kept);
+    assert!(
+        before
+            .iter()
+            .all(|seen| seen.id.is_none() && seen.local.is_some())
+    );
+    assert!(!before.is_empty());
+
+    // More than fits, and all of it is new.
+    let now = view((1, 60), Some(1), false);
+    kept.chat().set_keeper(Keeper::Server { works: true });
+    kept.chat().set_history(HERE, Some(&now));
+    kept.bench.wait(Duration::from_secs(3));
+    kept.bench.publish();
+    for _ in 0..5 {
+        kept.bench.wait(LOOK);
+    }
+    let after = read(&mut kept);
+    assert!(after.iter().all(|seen| seen.id.is_none()), "{after:?}");
+    assert_eq!(kept.shown()[0], "new");
+}
+
 /// All that is loaded is ours, and what is new stands above it.
 #[gpui::test]
 fn older_new_messages_can_be_reached(cx: &mut TestAppContext) {

@@ -1141,6 +1141,45 @@ fn a_number_that_comes_back_does_not_bring_its_old_room() {
     assert!(is_for("!new:a.test", &asked) && !is_for("!old:a.test", &asked));
 }
 
+/// The answer to the question for rooms is from before the channel went, and comes after that.
+#[test]
+fn an_answer_that_is_too_old_brings_no_old_room() {
+    let mut chat = Chat::new("us".into());
+    let now = Duration::from_secs(10);
+    let token = |room: &str| {
+        let token = json!({ "matrix": {
+            "homeserverUrl": "https://a.test", "accessToken": "t", "userId": US,
+            "roomMap": { "1": "!one:a.test", "2": room },
+        } });
+        token.to_string()
+    };
+    chat.set_channels(BTreeSet::from([1, 2]));
+    let (old, request) = chat.next(now).unwrap();
+    assert!(matches!(request, Request::Token { .. }));
+    chat.set_channels(BTreeSet::from([1]));
+    chat.set_channels(BTreeSet::from([1, 2]));
+    chat.on_answer(now, old, 200, token("!old:a.test").as_bytes());
+    assert_eq!(chat.account(), None, "it is thrown away");
+
+    let (new, request) = chat.next(now).unwrap();
+    assert!(matches!(request, Request::Token { .. }));
+    chat.on_answer(now, new, 200, token("!new:a.test").as_bytes());
+    let (ticket, request) = chat.next(now).unwrap();
+    assert!(matches!(request, Request::Access { .. }));
+    let yes = json!({ "channels": { "1": { "canRead": true }, "2": { "canRead": true } } });
+    chat.on_answer(now, ticket, 200, yes.to_string().as_bytes());
+    let two = Conversation::Channel(2);
+    chat.send(now, two, "hello", Transaction::new([1; 16]))
+        .unwrap();
+    let mut sent = None;
+    while let Some((_, request)) = chat.next(now) {
+        if let Request::Send { room, .. } = request {
+            sent = Some(room);
+        }
+    }
+    assert_eq!(sent.as_deref(), Some("!new:a.test"));
+}
+
 /// Others can write anything into an event, also the transaction of somebody else.
 #[test]
 fn only_our_own_message_ends_the_wait() {

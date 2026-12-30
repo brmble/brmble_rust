@@ -6,7 +6,7 @@ use brmble_testkit::fake_chat::{FRIEND, FakeChat, Fault};
 use super::chat::{lines, say};
 use super::sound::wait_until;
 use super::*;
-use crate::chat::{Keeper, Past};
+use crate::chat::{Keeper, Past, Seen as Shown, Sending, What};
 use crate::link::Words;
 use crate::notice::ChatTrouble;
 
@@ -69,8 +69,7 @@ fn new_in(model: &Model, channel: u32) -> usize {
 
 fn read_all(program: &mut Program, channel: u32) {
     let chat = &program.model().chat;
-    let last = chat.lines(channel).next_back().unwrap().number;
-    let seen = chat.seen(channel, last).unwrap();
+    let seen = Shown::of(chat.lines(channel));
     program.send(Intent::Read { channel, seen });
 }
 
@@ -319,6 +318,155 @@ fn a_text_for_a_channel_that_is_gone_goes_nowhere() {
         "it is the room of the old one"
     );
     program.close();
+}
+
+/// The worker without its thread, so a test says when it hears what Mumble said.
+struct Slow(State, Bench);
+
+impl Slow {
+    fn new() -> Self {
+        let bench = Bench::new();
+        let desk = Desk::new();
+        let folders = Folders {
+            data: bench.data.0.clone(),
+            old: None,
+        };
+        let options = Options {
+            place: folders.claim(Duration::ZERO).unwrap(),
+            protector: Arc::new(Hidden),
+            backend: desk.computer.clone(),
+            keyboard: None,
+            only_here: false,
+            updates: None,
+            unanswered: Arc::default(),
+        };
+        let mut slow = Self(prepare(options).unwrap(), bench);
+        slow.until("the start", |state| state.model.stage != Stage::Starting);
+        let login = login(&place(slow.1.server.address()), "Rook");
+        let password = Password(String::new());
+        slow.0.handle(Intent::Connect(login, password));
+        slow.until("the call", |state| state.model.stage == Stage::Online);
+        slow.0.handle(Intent::Join(LOBBY));
+        slow.until("the chat", |state| {
+            state.model.own_channel() == Some(LOBBY) && state.model.chat.is_kept(TEAM)
+        });
+        wait_until("the socket", || slow.1.chat.sockets() >= 1);
+        slow.0.pass(Instant::now());
+        slow
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&State) -> bool) {
+        wait_until(what, || {
+            self.0.pass(Instant::now());
+            done(&self.0)
+        });
+    }
+
+    fn say(&mut self, owner: u64, words: &str) {
+        self.0.handle(Intent::Say {
+            number: 1,
+            channel: TEAM,
+            owner,
+            to: None,
+            words: Words(words.into()),
+        });
+    }
+
+    /// Mumble gives the number of this channel to another one. We have that, and did not read it.
+    fn replace_team(&mut self) {
+        let events = |state: &State| state.call.as_ref().unwrap().events.waiting();
+        assert_eq!(events(&self.0), 0);
+        self.1
+            .server
+            .replace_channel(self.0.model.me, TEAM, "Others");
+        wait_until("both events", || events(&self.0) == 2);
+    }
+
+    /// What people with a plain Mumble got before this one.
+    fn told_before_the_last(&mut self, words: &str) -> usize {
+        self.0.handle(Intent::Say {
+            number: 2,
+            channel: ROOT_CHANNEL,
+            owner: self.0.model.chat.owner(ROOT_CHANNEL),
+            to: None,
+            words: Words("the last".into()),
+        });
+        wait_until("the last text", || self.1.told("the last") == 1);
+        self.1.told(words)
+    }
+
+    fn close(mut self) {
+        self.0.hang_up();
+        self.0.files.finish();
+        for thread in self.0.leaving {
+            thread.join().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_text_goes_by_what_mumble_said_last() {
+    let mut slow = Slow::new();
+    let owner = slow.0.model.chat.owner(TEAM);
+    slow.replace_team();
+    slow.say(owner, "for the team");
+    let failed = "Failed(UnknownChannel): for the team";
+    assert!(lines(&slow.0.model).contains(&failed.into()));
+    assert_eq!(slow.told_before_the_last("for the team"), 0);
+    assert_eq!(slow.1.chat.texts(TEAM), [""; 0]);
+    slow.close();
+}
+
+/// The same for one that he sends again.
+#[test]
+fn a_second_try_goes_by_what_mumble_said_last() {
+    let mut slow = Slow::new();
+    let owner = slow.0.model.chat.owner(TEAM);
+    slow.1.chat.set_fault(Some(Fault::Status(403)));
+    slow.say(owner, "for the team");
+    let failed = |state: &State| {
+        let mut lines = state.model.chat.lines(TEAM);
+        let failed = lines.find(|line| {
+            matches!(
+                line.what,
+                What::Ours {
+                    state: Sending::NotTaken(_),
+                    ..
+                }
+            )
+        });
+        failed.map(|line| line.number)
+    };
+    slow.until("the refusal", |state| failed(state).is_some());
+    slow.1.chat.set_fault(None);
+    let number = failed(&slow.0).unwrap();
+    slow.replace_team();
+    slow.0.handle(Intent::SayAgain(number));
+    assert_eq!(slow.told_before_the_last("for the team"), 0);
+    // It would be on its way now.
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(slow.1.chat.texts(TEAM), [""; 0]);
+    slow.close();
+}
+
+/// The server has the message, and its channel goes before the others got their copy.
+#[test]
+fn a_copy_goes_by_what_mumble_said_last() {
+    let mut slow = Slow::new();
+    let owner = slow.0.model.chat.owner(TEAM);
+    slow.say(owner, "first");
+    let Slow(state, bench) = &mut slow;
+    wait_until("the copy", || {
+        state.pass(Instant::now());
+        bench.told("first") == 1
+    });
+
+    slow.say(owner, "for the team");
+    wait_until("the server has it", || slow.0.has_stored());
+    slow.replace_team();
+    slow.0.follow_chat(Instant::now());
+    assert_eq!(slow.told_before_the_last("for the team"), 0);
+    slow.close();
 }
 
 /// The message waits for the room, and there is none. What comes after it still has to get to the others.

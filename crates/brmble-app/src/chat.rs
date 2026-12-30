@@ -82,6 +82,17 @@ pub struct Seen {
     pub local: Option<u64>,
 }
 
+impl Seen {
+    /// Of these lines, from top to bottom.
+    pub fn of<'a>(lines: impl DoubleEndedIterator<Item = &'a Arc<Line>> + Clone) -> Self {
+        let local = lines.clone().filter(|line| line.id.is_none());
+        Self {
+            id: lines.rev().find_map(|line| line.id.clone()),
+            local: local.map(|line| line.number).max(),
+        }
+    }
+}
+
 /// How many messages of others the user did not see.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct New {
@@ -552,19 +563,6 @@ impl Chat {
         }
     }
 
-    /// What somebody saw who saw this line, and with it all above it.
-    pub fn seen(&self, channel: u32, number: u64) -> Option<Seen> {
-        let lines = self.lines(channel);
-        let lines = lines.as_slice();
-        let end = lines.iter().position(|line| line.number == number)?;
-        let seen = &lines[..=end];
-        let local = seen.iter().filter(|line| line.id.is_none());
-        Some(Seen {
-            id: seen.iter().rev().find_map(|line| line.id.clone()),
-            local: local.map(|line| line.number).max(),
-        })
-    }
-
     /// The user saw this. It never goes back. The answer is for the server, which counts again after that.
     pub fn read(&mut self, channel: u32, seen: Seen) -> Option<String> {
         if let Some(number) = seen.local {
@@ -660,18 +658,18 @@ impl Chat {
         Some(lines.find(|line| self.is_new(line))?.number)
     }
 
-    /// Whether it would change something to call [`Self::read`] with this line.
-    pub fn is_new_until(&self, channel: u32, number: u64) -> bool {
-        let lines = self.lines(channel);
-        let end = lines
-            .as_slice()
-            .iter()
-            .position(|line| line.number == number);
-        end.is_some_and(|end| {
-            lines.as_slice()[..=end]
-                .iter()
-                .any(|line| self.is_new(line))
-        })
+    /// Whether it would change something to call [`Self::read`] with this.
+    pub fn has_new(&self, channel: u32, seen: &Seen) -> bool {
+        let is_seen = |local: &Local| Some(local.line.number) <= seen.local;
+        let mut locals = self.locals(channel);
+        if locals.any(|local| is_seen(local) && self.is_new(&local.line)) {
+            return true;
+        }
+        let Some(history) = self.histories.get(&channel) else {
+            return false;
+        };
+        let end = history.lines.iter().rposition(|line| line.id == seen.id);
+        end.is_some_and(|end| history.lines[..=end].iter().any(|line| self.is_new(line)))
     }
 
     fn add(&mut self, channel: u32, what: What) {
@@ -1084,10 +1082,19 @@ mod tests {
 
     /// Everything up to this line was on the screen, or all that is there.
     fn read(chat: &mut Chat, channel: u32, number: u64) -> Option<String> {
-        let is_there = chat.lines(channel).any(|line| line.number == number);
-        let last = chat.lines(channel).next_back().unwrap().number;
-        let seen = chat.seen(channel, if is_there { number } else { last });
-        chat.read(channel, seen.unwrap())
+        let seen = seen(chat, channel, number);
+        chat.read(channel, seen)
+    }
+
+    fn seen(chat: &Chat, channel: u32, number: u64) -> Seen {
+        let lines = chat.lines(channel);
+        let lines = lines.as_slice();
+        let end = lines.iter().position(|line| line.number == number);
+        Seen::of(
+            lines[..end.map_or(lines.len(), |end| end + 1)]
+                .iter()
+                .copied(),
+        )
     }
 
     fn new(chat: &Chat, channel: u32) -> usize {
@@ -1425,8 +1432,8 @@ mod tests {
         assert_eq!(chat.new_channels(), BTreeSet::from([1, 2]));
         let numbers: Vec<_> = chat.lines(1).map(|line| line.number).collect();
         assert_eq!(chat.first_new(1), Some(numbers[1]));
-        assert!(!chat.is_new_until(1, numbers[0]));
-        assert!(chat.is_new_until(1, numbers[1]));
+        assert!(!chat.has_new(1, &seen(&chat, 1, numbers[0])));
+        assert!(chat.has_new(1, &seen(&chat, 1, numbers[1])));
 
         // The server says when it is read, and the private one is read at once.
         assert_eq!(read(&mut chat, 1, numbers[2]), Some("c".into()));
@@ -1565,7 +1572,7 @@ mod tests {
         let mut chat = kept();
         hears(&mut chat, TextPlace::Private, "1");
         let number = chat.lines(1).next_back().unwrap().number;
-        let seen = chat.seen(1, number).unwrap();
+        let seen = seen(&chat, 1, number);
         chat.set_history(1, Some(&view("abc", Some('a'))));
         assert_eq!((texts(&chat, 1), new(&chat, 1)), ("abc1".into(), 4));
         assert_eq!(chat.read(1, seen), None);

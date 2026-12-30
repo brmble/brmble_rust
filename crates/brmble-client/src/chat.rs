@@ -253,6 +253,11 @@ impl Chat {
         Some(news)
     }
 
+    /// Whether the next news tells that the server took a message.
+    pub fn has_stored(&self) -> bool {
+        !self.board.lock().news.stored.is_empty()
+    }
+
     /// `None` if there is no such conversation, or if we may not read it.
     pub fn view(&self, conversation: &Conversation) -> Option<Arc<View>> {
         self.board.lock().views.get(conversation).cloned()

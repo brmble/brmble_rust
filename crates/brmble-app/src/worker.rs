@@ -52,6 +52,8 @@ const BUSY: Duration = Duration::from_millis(20);
 const IDLE: Duration = Duration::from_millis(250);
 /// Reading events ends after this, so that a login with thousands of people delays no intent.
 const READING: Duration = Duration::from_millis(5);
+/// The same for a text, which has to know all of them.
+const READING_ALL: Duration = Duration::from_millis(250);
 /// A choice of a key ends by itself after 10 seconds. If it did not even say that, it broke down.
 const CHOICE: Duration = Duration::from_secs(12);
 /// How often the level of the microphone changes on the screen.
@@ -110,6 +112,15 @@ impl Worker {
 }
 
 pub fn start(options: Options) -> io::Result<(Front, Receiver<()>, Worker)> {
+    let mut state = prepare(options)?;
+    let (front, back, changes) = link(state.model.clone(), Instant::now());
+    state.keys.writes = back.writes();
+    let thread = thread::Builder::new().name("brmble-app".into());
+    let thread = thread.spawn(move || state.run(back))?;
+    Ok((front, changes, Worker(thread)))
+}
+
+fn prepare(options: Options) -> io::Result<State> {
     let files = Files::start(options.place, options.protector)?;
     let backend = options.backend.clone();
     let lister = Lister::start(move || Devices::list(&*backend))?;
@@ -120,11 +131,7 @@ pub fn start(options: Options) -> io::Result<(Front, Receiver<()>, Worker)> {
     {
         state.unanswered = options.unanswered;
     }
-    let (front, back, changes) = link(state.model.clone(), Instant::now());
-    state.keys.writes = back.writes();
-    let thread = thread::Builder::new().name("brmble-app".into());
-    let thread = thread.spawn(move || state.run(back))?;
-    Ok((front, changes, Worker(thread)))
+    Ok(state)
 }
 
 struct State {
@@ -389,6 +396,19 @@ impl State {
         more
     }
 
+    /// Takes everything that Mumble said until now, so that a text goes by the channels that there are. `false` if that
+    /// is too much at once. **What is still on its way over the network can always be missing**: Mumble only takes the
+    /// number of a channel, and does not look for whom it was.
+    fn read_all_events(&mut self) -> bool {
+        let start = Instant::now();
+        while self.read_events(Instant::now()) {
+            if start.elapsed() > READING_ALL {
+                return false;
+            }
+        }
+        true
+    }
+
     fn read_events(&mut self, now: Instant) -> bool {
         while let Some(call) = &mut self.call {
             let Some(event) = call.events.try_recv() else {
@@ -443,16 +463,21 @@ impl State {
 
     /// `owner` is that of the channel when he wrote it. **If the number belongs to another one now, it goes nowhere.**
     fn say(&mut self, channel: u32, owner: u64, to: Option<Person>, words: String) {
-        let has_moved = {
+        if to.is_none() {
+            let knows_all = self.read_all_events();
             let is_there = self.model.channels.contains_key(&channel);
-            let same = is_there && self.model.chat.owner(channel) == owner;
-            !same && self.model.stage == Stage::Online
-        };
-        if to.is_none() && has_moved {
-            // It stays with him, where he sees it.
-            let own = self.model.own_channel().unwrap_or(channel);
-            let chat = Arc::make_mut(&mut self.model.chat);
-            return chat.fail(own, words, TextError::UnknownChannel);
+            let is_same = is_there && self.model.chat.owner(channel) == owner;
+            let error = match is_same {
+                _ if self.model.stage != Stage::Online => None,
+                false => Some(TextError::UnknownChannel),
+                true if !knows_all => Some(TextError::TooLate),
+                true => None,
+            };
+            if let Some(error) = error {
+                // It stays with him, where he sees it.
+                let own = self.model.own_channel().unwrap_or(channel);
+                return Arc::make_mut(&mut self.model.chat).fail(own, words, error);
+            }
         }
         if to.is_none() && self.say_to_server(channel, &words) {
             return;

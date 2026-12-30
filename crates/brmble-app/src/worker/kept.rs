@@ -153,12 +153,15 @@ impl State {
 
     /// Whether the message with this number was one for the chat of the server.
     pub(super) fn say_to_server_again(&mut self, number: u64) -> bool {
+        // If that is too much at once, he can ask again.
+        let knows_all = self.model.chat.unsent(number).is_none() || self.read_all_events();
         let Some(unsent) = self.model.chat.unsent(number) else {
             return false;
         };
-        if !self.model.chat.is_for(unsent.channel, unsent.number) {
+        if !knows_all || !self.model.chat.is_for(unsent.channel, unsent.number) {
             return true;
         }
+        self.tell_places();
         let is_kept = self.model.chat.is_kept(unsent.channel);
         if let Some(chat) = self.kept_chat() {
             if is_kept {
@@ -317,14 +320,24 @@ impl State {
 
     /// Tells the chat where we are, and takes in what it says.
     pub(super) fn follow_chat(&mut self, now: Instant) {
+        // The news can have a message that goes to people with a plain Mumble now, and Mumble can have said something
+        // about its channel since this round began. The news waits until all of that is known.
+        let has_more = self.read_events(Instant::now());
         self.tell_places();
-        self.hear_chat(now);
+        if !has_more {
+            self.hear_chat(now);
+        }
         let Some(call) = &mut self.call else { return };
         let notice = call.kept.trouble(now).map(Notice::Chat);
         if call.kept.told != notice {
             set(&mut self.model, "chat", notice.clone());
             call.kept.told = notice;
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_stored(&self) -> bool {
+        self.kept_chat().is_some_and(Chat::has_stored)
     }
 
     fn hear_chat(&mut self, now: Instant) {

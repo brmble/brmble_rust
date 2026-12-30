@@ -15,7 +15,7 @@ use brmble_client::{
 };
 use futures::channel::mpsc::Receiver;
 
-use crate::chat::{Chat, Keeper, Person, Sending};
+use crate::chat::{Chat, Keeper, Person, Seen, Sending};
 use crate::key::{Choice, KeyNow, Unchosen};
 use crate::link::{Back, Closed, Front, Intent, Words, link};
 use crate::model::{
@@ -401,10 +401,8 @@ fn conversation() -> Chat {
     });
     chat.say(2, "Which way first?".into(), Some(TextId(2)));
     chat.answer(TextId(2), Sending::Failed(TextError::TooLate));
-    let last = chat.lines(2).next_back().map(|line| line.number);
-    if let Some(seen) = last.and_then(|last| chat.seen(2, last)) {
-        chat.read(2, seen);
-    }
+    let seen = Seen::of(chat.lines(2));
+    chat.read(2, seen);
     let long = "North, along the river, and wait at the bridge until all of us are there. ";
     let long = long.repeat(3) + "\nThe rest is on https://map.example/north?from=river";
     chat.receive(theirs("Juno", &long));

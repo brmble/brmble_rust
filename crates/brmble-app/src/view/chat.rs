@@ -84,6 +84,8 @@ pub(super) struct ChatView {
     is_coming: bool,
     /// What is new comes to the top once it is there, so that nobody misses the first of it.
     goes_to_new: bool,
+    /// The server keeps this channel, as far as we knew the last time.
+    is_kept: bool,
     /// The last thing that we said about what is read. The worker needs a moment to hear it.
     reading: Option<(Seen, Instant)>,
     /// When we asked for older ones.
@@ -110,6 +112,7 @@ impl Default for ChatView {
             new_from: None,
             is_coming: true,
             goes_to_new: false,
+            is_kept: false,
             reading: None,
             asked: None,
             said: 0,
@@ -119,18 +122,18 @@ impl Default for ChatView {
 }
 
 impl ChatView {
-    /// The number of the last line, if its end was on the screen, and 0 for a chat without lines. Those that we just
-    /// sent do not count: what comes in goes above them.
-    fn seen(&self) -> Option<u64> {
+    /// What was drawn, if the end of the last line was on the screen. Those that we just sent do not count: what comes in
+    /// goes above them. **The model can be newer than that**, and nobody saw what it has more.
+    fn seen(&self) -> Option<Seen> {
         let is_there = |row: &Row| !matches!(row, Row::Line(line) if line.is_unsent());
         let end = self.rows.iter().rposition(is_there)?;
-        let number = match &self.rows[end] {
-            Row::Line(line) => line.number,
-            Row::Start(_) | Row::New => 0,
-        };
         let bounds = self.list.bounds_for_item(end)?;
         let bottom = self.list.viewport_bounds().bottom();
-        (bounds.bottom() <= bottom + px(1.)).then_some(number)
+        let lines = self.rows[..=end].iter().filter_map(|row| match row {
+            Row::Line(line) => Some(line),
+            Row::Start(_) | Row::New => None,
+        });
+        (bounds.bottom() <= bottom + px(1.)).then(|| Seen::of(lines))
     }
 
     /// Puts other lines in the list, and leaves those alone that stay.
@@ -270,6 +273,7 @@ impl View {
             self.chat.new_from = None;
             self.chat.is_coming = true;
             self.chat.goes_to_new = true;
+            self.chat.is_kept = false;
             self.chat.asked = None;
             // Another connection counts its lines from the start again.
             self.chat.reading = None;
@@ -321,10 +325,14 @@ impl View {
     /// Finds the place for the line "new".
     fn mark_new(&mut self, channel: u32, sees: bool, sees_end: bool) {
         let model = &self.model.chat;
-        let was_coming = self.chat.is_coming;
+        let is_kept = model.is_kept(channel);
+        // The server can also say later that it keeps this channel.
+        let was_kept = std::mem::replace(&mut self.chat.is_kept, is_kept);
+        let starts = is_kept && !was_kept;
+        let was_coming = self.chat.is_coming || starts;
         self.chat.is_coming = model.past(channel) == Past::Coming;
         // Everything comes anew, for example after the connection was lost.
-        self.chat.goes_to_new |= self.chat.is_coming;
+        self.chat.goes_to_new |= self.chat.is_coming || starts;
         if !model.new_in(channel).is_some() {
             if !sees {
                 self.chat.new_from = None;
@@ -346,12 +354,9 @@ impl View {
         self.chat.new_from = above.or(Some(first));
     }
 
-    /// Everything up to this line was on the screen.
-    fn tell_read(&mut self, channel: u32, seen: Option<u64>, cx: &mut Context<Self>) {
+    fn tell_read(&mut self, channel: u32, seen: Option<Seen>, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let chat = &self.model.chat;
-        let seen = seen.filter(|number| chat.is_new_until(channel, *number));
-        let Some(seen) = seen.and_then(|number| chat.seen(channel, number)) else {
+        let Some(seen) = seen.filter(|seen| self.model.chat.has_new(channel, seen)) else {
             return;
         };
         let is_told = |(told, at): &(Seen, Instant)| {

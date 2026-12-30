@@ -4,7 +4,7 @@ use brmble_client::{TextError, UserHash};
 
 use super::sound::wait_until;
 use super::*;
-use crate::chat::{Person, What};
+use crate::chat::{Person, Seen as Shown, What};
 use crate::link::Words;
 
 pub fn say(program: &mut Program, number: u64, words: &str) {
@@ -77,8 +77,7 @@ fn a_message_goes_to_the_others_and_to_no_file() {
 
     let channel = model.own_channel().unwrap();
     let chat = &fennel.model().chat;
-    let last = chat.lines(channel).next_back().unwrap().number;
-    let seen = chat.seen(channel, last).unwrap();
+    let seen = Shown::of(chat.lines(channel));
     fennel.send(Intent::Read { channel, seen });
     fennel.wait("read", |model| model.new_messages().count == 0);
     rook.close();

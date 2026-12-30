@@ -346,6 +346,10 @@ impl Chat {
             let place = self.places.remove(&room);
             self.changed.extend(place.map(|place| place.conversation));
         }
+        // An answer that is on its way can still have the old rooms.
+        if !gone.is_empty() && self.asked.remove(&Kind::Token).is_some() {
+            (self.needs_token, self.asked_token) = (true, None);
+        }
         if let Some(login) = &mut self.login {
             login.channels.retain(|channel, _| !gone.contains(channel));
         }
