@@ -37,6 +37,10 @@ PIECES = {
     "check": 12,
     closed.CHECK: 12,
 } | dict.fromkeys(closed.NEXT, 4)
+# {all speech of a new collection: the lists that are drawn from it}. There is none yet. The condition for one: its
+# check and its rehearsals get their number in PIECES and their names here, before the filter runs. The filter, the draw
+# and the check all take the number from there. Until then `harness sieve` refuses it.
+DRAWN_FROM = {}
 # Behind a codec every speaker is the first of so many mixes, each with other sentences. Ten speakers with one mix each
 # would say too little about somebody who is missing.
 MIXES = {"rehearsal": 6} | dict.fromkeys(closed.NEXT, 2)

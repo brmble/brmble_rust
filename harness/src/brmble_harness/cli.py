@@ -321,6 +321,7 @@ def sieve(args):
     from . import sieve as other
 
     closed.allow(args.split)
+    other.asked(args.split, args.pieces)
     corpus.verify(False, (args.split,) if args.split in closed.CHECKS else ())
     r = report.rounded(other.run(args.split, args.pieces, args.workers))
     out = Path(args.out) if args.out else _stamp("sieve")
@@ -497,7 +498,7 @@ def parser():
 
     s = add("sieve", sieve, "which files of a source have a flaw, and stay out of every draw. Dry, on used speech")
     s.add_argument("split", choices=("calibration", *closed.CHECKS))
-    s.add_argument("--pieces", type=int, default=5, help="so many must be left of every speaker")
+    s.add_argument("--pieces", type=int, required=True, help="so many must be left of every speaker, in this trial")
     s.add_argument("--out")
 
     s = add(

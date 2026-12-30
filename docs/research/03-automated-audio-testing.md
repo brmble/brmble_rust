@@ -1309,7 +1309,7 @@ Both checks of SLR83 failed on single pieces of the source. At one clipped piece
 
 1. A file with a clipped event, or with hum, holes or noise over the limit in the file by itself.
 2. All files of a speaker who has hum, holes or noise over the limit in all his files joined.
-3. A speaker, only when too few files are left for his pieces. One bad file never takes a speaker. In SLR83 about 1 file in 377 was clipped, and at that rate about 30% of the speakers with 130 files have one (*computed*).
+3. A speaker, only when too few files are left for his pieces. That number has one place, `selftest.PIECES`, where the check and the rehearsals take it too. It has to be enough for every list that is drawn from the collection, and a collection without a number there is refused. One bad file never takes a speaker. In SLR83 about 1 file in 377 was clipped, and at that rate about 30% of the speakers with 130 files have one (*computed*).
 4. The collection is refused when more than 10% of the files go out, or a quarter of the speakers. **These two numbers are a proposal.**
 
 **The level is no reason to go out.** It only shows after the volume control of Mumble, so that would be choosing by the outcome.
@@ -1342,7 +1342,7 @@ Both checks of SLR83 failed on single pieces of the source. At one clipped piece
 
 **What the filter hides:** how the harness behaves on a voice with hum or clipping, as real users have. **The 64 speakers of the proof are not filtered.** So a rehearsal is on clean speech and the proof is not, and a passed rehearsal promises a little less. What went out is published with names and reasons.
 
-**Still to do before a new collection is used:** the owner's choice, lists with the draw spread over the archives of the collection, a new declaration of the check, a review and a freeze.
+**Still to do before a new collection is used:** the owner's choice, lists with the draw spread over the archives of the collection, their number of pieces in `selftest.PIECES` and their names in `selftest.DRAWN_FROM`, a new declaration of the check, a review and a freeze.
 
 ## 9. The loop for an AI coding agent
 
