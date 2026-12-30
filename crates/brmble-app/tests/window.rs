@@ -229,6 +229,21 @@ fn the_window_shows_every_scene() {
         ),
         ("chat", "show-chat", "Chat, 2 new"),
         ("history", "show-chat", "Chat, 3 new"),
+        (
+            "update",
+            "notice-update",
+            "Brmble 0.1.0-test.16 is there. You have 0.1.0-test.15",
+        ),
+        (
+            "update-ready",
+            "notice-update",
+            "Brmble 0.1.0-test.16 is ready. Brmble closes and opens again",
+        ),
+        (
+            "update-failed",
+            "notice-update",
+            "Brmble 0.1.0-test.16 did not start here. You have 0.1.0-test.15 again",
+        ),
     ];
     assert_eq!(
         scenes.map(|(name, ..)| name),

@@ -18,6 +18,8 @@ pub struct Model {
     /// Where and as whom we were connected before, the newest first.
     pub recent: Vec<Login>,
     pub settings: Settings,
+    /// Everything is ready for the new version, and the user wants it. So the window closes.
+    pub restarts: bool,
     /// At most one of each kind. The window adds the one that belongs to the stage.
     pub other_notices: Vec<Notice>,
     /// Name of the server, for people.
@@ -204,6 +206,16 @@ pub struct Settings {
     pub choice: Choice,
     /// What the talk key does besides opening the microphone.
     pub kind: Option<KeyKind>,
+    /// `None` if this build never looks for a new version.
+    pub updates: Option<Looks>,
+}
+
+/// Whether the program looks for new versions of itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Looks {
+    pub on: bool,
+    /// So many minutes ago GitHub answered.
+    pub answered: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

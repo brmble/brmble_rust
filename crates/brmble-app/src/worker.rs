@@ -29,15 +29,17 @@ use brmble_client::{
     ROOT_CHANNEL, Route, ServerAddress, TextError, TextTarget, Texts, Time, TransmitMode, User,
     UserHash, VoiceBlocked, VoiceSettings,
 };
+use brmble_update::Version;
 use futures::channel::mpsc::Receiver;
 
 use crate::chat::{self, Person, Sending};
 use crate::files::{Access, Done, Files, Job, Kept, Opened, Place};
 use crate::key::{Choice, KeyWatch, Unchosen};
 use crate::link::{Asked, Back, Closed, Front, Intent, Password, Words, link};
-use crate::model::{Login, Model, Stage, Strictness, Talk, Voice};
+use crate::model::{Login, Looks, Model, Stage, Strictness, Talk, Voice};
 use crate::notice::Notice;
 use crate::sound::{self, Devices, KeptDevice, Lister, Side, Watch};
+use crate::update::{self, Swap, Updates};
 use crate::words::{self, Offline};
 
 mod kept;
@@ -64,6 +66,9 @@ const TEXTS: usize = 64;
 const TUNNEL: Duration = Duration::from_secs(10);
 /// A server can send names of megabytes. Nobody can read more than this.
 const LONGEST_NAME: usize = 1000;
+/// After the settings were lost.
+const NO_UPDATES: &str =
+    "Brmble does not look for new versions until you choose that in the settings";
 /// `ChanACL::Enter` of Mumble.
 const ENTER: u32 = 4;
 /// How long the program waits at its end for the connection and the files.
@@ -79,21 +84,28 @@ pub struct Options {
     pub keyboard: Option<Arc<dyn Keyboard>>,
     /// Refuses every server that is not on this computer.
     pub only_here: bool,
+    /// Where new versions come from. Without it the program never looks for one, and does not speak of it.
+    pub updates: Option<update::Options>,
     /// What the last call says in [`Call::closed_without_answer`](brmble_client::call::Call::closed_without_answer).
     #[cfg(test)]
     pub unanswered: Arc<AtomicBool>,
 }
 
 /// The thread of the worker. Its side of the window has to be gone before [`finish`](Self::finish).
-pub struct Worker(JoinHandle<()>);
+pub struct Worker(JoinHandle<Option<Swap>>);
 
 impl Worker {
-    /// Waits until the connection is closed and everything is saved, but not without end.
-    pub fn finish(self) {
+    /// Waits until the connection is closed and everything is saved, but not without end. Gives the new
+    /// version that the user wants now. If something is not saved yet, there is none.
+    pub fn finish(self) -> Option<Swap> {
         let end = Instant::now() + FAREWELL;
-        while !self.0.is_finished() && Instant::now() < end {
+        while !self.0.is_finished() {
+            if Instant::now() >= end {
+                return None;
+            }
             thread::sleep(Duration::from_millis(5));
         }
+        self.0.join().ok().flatten()
     }
 }
 
@@ -103,6 +115,7 @@ pub fn start(options: Options) -> io::Result<(Front, Receiver<()>, Worker)> {
     let lister = Lister::start(move || Devices::list(&*backend))?;
     let mut state = State::new(files, options.backend, lister, options.only_here);
     state.keys.keyboard = options.keyboard;
+    state.updates = options.updates.map(Updates::new);
     #[cfg(test)]
     {
         state.unanswered = options.unanswered;
@@ -141,6 +154,7 @@ struct State {
     leaving: Vec<JoinHandle<()>>,
     sound: Sound,
     keys: Keys,
+    updates: Option<Updates>,
 }
 
 /// The talk key, with or without a call. **Nobody listens to the keyboard before there is a key, or
@@ -303,10 +317,11 @@ impl State {
                 asked: None,
             },
             keys: Keys::default(),
+            updates: None,
         }
     }
 
-    fn run(mut self, mut back: Back) {
+    fn run(mut self, mut back: Back) -> Option<Swap> {
         let mut handled = 0;
         loop {
             let at = Instant::now();
@@ -354,6 +369,7 @@ impl State {
         for thread in self.leaving {
             let _ = thread.join();
         }
+        self.updates.and_then(Updates::into_swap)
     }
 
     /// Takes what came in. `true` means that there is more.
@@ -369,6 +385,7 @@ impl State {
         self.list_devices(now);
         self.read_choice(now);
         self.show(now);
+        self.show_update(now);
         more
     }
 
@@ -494,6 +511,41 @@ impl State {
         if let Some(devices) = sound.lister.answer() {
             sound.devices = devices;
         }
+    }
+
+    /// Somebody wants a connection, also if there is none yet. Then no new version may get in the way.
+    fn is_in_call(&self) -> bool {
+        let free = matches!(
+            self.model.stage,
+            Stage::Refused(_)
+                | Stage::Starting
+                | Stage::OldAccount(_)
+                | Stage::Connect
+                | Stage::Failed(_)
+                | Stage::Ended(_)
+        );
+        !free || self.call.is_some()
+    }
+
+    fn show_update(&mut self, now: Instant) {
+        let in_call = self.is_in_call();
+        let Some(updates) = &mut self.updates else {
+            return;
+        };
+        // Before that nobody knows whether the user wants this.
+        if self.model.stage == Stage::Starting {
+            return;
+        }
+        let (on, failed) = (!self.kept.no_update_check, &self.kept.failed_update);
+        let failed = failed.as_deref().and_then(Version::read);
+        updates.pass(now, on, in_call, failed);
+        self.model.restarts = updates.restarts();
+        self.model.settings.updates = Some(Looks {
+            on,
+            answered: updates.answered(now).map(|ago| ago.as_secs() / 60),
+        });
+        let news = updates.news(in_call);
+        set(&mut self.model, "update", news.map(Notice::Update));
     }
 
     /// The things that change without an event.
@@ -643,7 +695,9 @@ impl State {
                 question,
                 problem,
             } => {
+                let silent = kept.lost && kept.no_update_check && self.updates.is_some();
                 self.take(kept);
+                self.remember_failed();
                 if self.model.stage == Stage::Starting {
                     self.model.stage = if question {
                         Stage::OldAccount(None)
@@ -651,7 +705,10 @@ impl State {
                         Stage::Connect
                     };
                 }
-                self.complain(problem);
+                self.complain(problem.map(|problem| match silent {
+                    true => format!("{problem}. {NO_UPDATES}"),
+                    false => problem,
+                }));
             }
             Done::Opened { attempt, access } if attempt == self.attempt => match access {
                 Ok(Opened::Ready(access)) => self.dial(*access),
@@ -719,6 +776,16 @@ impl State {
                     self.complain(Some(problem.into()));
                 }
             }
+        }
+    }
+
+    /// The version that did not start here is not offered again, also not after the next start.
+    fn remember_failed(&mut self) {
+        let failed = self.updates.as_ref().and_then(Updates::failed);
+        let failed = failed.map(|failed| failed.to_string());
+        if failed.is_some() && failed != self.kept.failed_update {
+            self.kept.failed_update = failed;
+            self.keep();
         }
     }
 
@@ -1202,7 +1269,31 @@ impl State {
                 // The list on the screen can be old.
                 self.sound.listed = self.sound.listed.filter(|_| !on);
             }
-            Intent::Close(seen) => self.model.other_notices.retain(|notice| *notice != seen),
+            Intent::Update => {
+                let in_call = self.is_in_call();
+                if let Some(updates) = &mut self.updates {
+                    updates.fetch(in_call);
+                }
+            }
+            Intent::Restart => {
+                let in_call = self.is_in_call();
+                if let Some(updates) = &mut self.updates {
+                    updates.restart(in_call);
+                }
+            }
+            Intent::LookForUpdates(on) => {
+                self.kept.no_update_check = !on;
+                self.keep();
+            }
+            Intent::Close(seen) => {
+                let here = self.model.other_notices.contains(&seen);
+                if let (Notice::Update(news), Some(updates), true) =
+                    (&seen, &mut self.updates, here)
+                {
+                    updates.close(news);
+                }
+                self.model.other_notices.retain(|notice| *notice != seen);
+            }
         }
     }
 

@@ -98,7 +98,8 @@ fn unpack_up_to(zip: &[u8], largest: usize) -> Result<Vec<File>, Wrong> {
     Ok(files)
 }
 
-fn is_ours(name: &str) -> bool {
+/// Whether a new version may bring a file with this name.
+pub(crate) fn is_ours(name: &str) -> bool {
     name == PROGRAM || OTHERS.contains(&name) || name.strip_prefix(LICENCES).is_some_and(is_plain)
 }
 
@@ -124,4 +125,4 @@ fn is_device(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

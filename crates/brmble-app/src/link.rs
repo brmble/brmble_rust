@@ -127,6 +127,12 @@ pub enum Intent {
     TryKey,
     /// Whether somebody looks at the level of the microphone and at the devices.
     ShowLevel(bool),
+    /// Downloads the new version, or tries it again.
+    Update,
+    /// Closes the program, and the new version starts.
+    Restart,
+    /// Whether the user wants to know about new versions.
+    LookForUpdates(bool),
     /// Takes this message away, and not a newer one that the user did not see yet.
     Close(Notice),
 }
@@ -157,6 +163,8 @@ enum Kind {
     TryKey,
     Person(u32),
     ShowLevel,
+    Update,
+    LookForUpdates,
     Close(&'static str),
 }
 
@@ -193,6 +201,8 @@ impl Intent {
             Self::TryKey => Kind::TryKey,
             Self::Level { session, .. } => Kind::Person(*session),
             Self::ShowLevel(_) => Kind::ShowLevel,
+            Self::Update | Self::Restart => Kind::Update,
+            Self::LookForUpdates(_) => Kind::LookForUpdates,
             Self::Close(notice) => Kind::Close(notice.kind()),
         }
     }
