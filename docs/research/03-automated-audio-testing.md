@@ -1299,7 +1299,52 @@ The detectors and `limits.json` did not change, so the count of false alarms sti
 - **Everything else held.** That does not change the outcome.
 - **Published, as agreed: seven pieces are outside the range of the level by themselves,** the same seven with tuned and with default Mumble. All are too soft, from -0.7 to 2.3 dB (tuned). They are of three speakers, and their names are in the file.
 - **By the rules of the first check this one would have failed on more.** Seven of 60 pieces outside is more than was allowed then, and in 25 pieces a line of the mains stands out by more than 9.6 dB.
-- **Both checks failed on something in single pieces of the source.** What follows from that for another collection is not decided.
+- **Both checks failed on something in single pieces of the source.** Part I has a filter for that.
+
+#### I. A filter on the source, before a new collection is used (built and agreed on 2026-12-30, not used yet)
+
+Both checks of SLR83 failed on single pieces of the source. At one clipped piece in 132, 60 pieces are all free of it with a chance of about 0.63 (*computed*, from one event, so rough). So a check that wants every piece to be perfect says little about a collection. `harness sieve` measures every file of the source first, and what has a flaw is not drawn. This was tried on used speech only: the ten calibration speakers of VCTK and the eleven speakers of the two checks, 977 files.
+
+**What goes out,** with the limits of the check and no other:
+
+1. A file with a clipped event, or with hum, holes or noise over the limit in the file by itself.
+2. All files of a speaker who has hum, holes or noise over the limit in all his files joined.
+3. A speaker, only when too few files are left for his pieces. That number has one place, `selftest.PIECES`, where the check and the rehearsals take it too. It has to be enough for every list that is drawn from the collection, and a collection without a number there is refused. One bad file never takes a speaker. In SLR83 about 1 file in 377 was clipped, and at that rate about 30% of the speakers with 130 files have one (*computed*).
+4. The collection is refused when more than 10% of the files go out, or a quarter of the speakers. The owner agreed to these two numbers.
+
+**The level is no reason to go out.** It only shows after the volume control of Mumble, so that would be choosing by the outcome.
+
+**How this form was chosen** (*measured*). The limits for hum, holes and noise were made on whole pieces, and the expectation was that they read the voice itself in one short file, so that joined files would be better. The first half is right and the second is not:
+
+- **On untouched speech every file by itself takes 11 of 977 files:** 6 for hum, 3 for noise, 1 for holes and 1 for clipping. That is 4 of 600 in VCTK and 7 of 377 in SLR83. No speaker goes out. Joined to 15, 30 or 60 seconds, or per speaker, only the clipped one goes.
+- **In seven of the eleven the filter is wrong, in four it is right.** In the six with "hum" it is the voice: in the pauses of the same file that line is 18 to 61 dB softer, and real hum of the level that was read would be there. The one with "holes" has one loud window of 28 without the highest tones. The three with noise really have a steady floor over the limit, by at most 1.7 dB. The clipped one is real: four samples at full scale. Most people would probably call all but the clipped one good. **Nobody listened to them:** this is from the numbers.
+- **But joined files hardly see a flaw that only a part of the files has,** because these measures look at the quietest tenth. The share of the damaged files that is found, with damage planted in used speech:
+
+| Planted | Each file | Joined to 30 s | Speaker as a whole | **As built** | Good files out, as built |
+|---|---|---|---|---|---|
+| 100 Hz at -70 dBFS, in all files | 98% | 100% | 100% | 100% | - |
+| 100 Hz at -70 dBFS, in half of them | 98% | 10% | 0% | 98% | 2 of 489 |
+| 100 Hz at -70 dBFS, in a tenth | 99% | 0% | 0% | 99% | 6 of 878 |
+| Noise at -60 dBFS, in all files | 99% | 100% | 100% | 100% | - |
+| Noise at -60 dBFS, in half of them | 99% | 1% | 0% | 99% | 2 of 489 |
+| Noise at -60 dBFS, in a tenth | 100% | 0% | 0% | 100% | 2 of 878 |
+| Nothing over 16 kHz in 10% of the time, in all files | 71% | 98% | 100% | 100% | - |
+| Nothing over 16 kHz in 10% of the time, in half of them | 74% | 81% | 100% | 100% | 489 of 489 |
+| Nothing over 16 kHz in 10% of the time, in a tenth | 69% | 22% | 0% | 69% | 1 of 878 |
+| The same in 30% of the time, in all files | 91% | 100% | 100% | 100% | - |
+| The same in 30% of the time, in half of them | 88% | 100% | 100% | 100% | 489 of 489 |
+| The same in 30% of the time, in a tenth | 90% | 72% | 57% | 95% | 491 of 878 |
+
+- **So the filter takes both:** each file, and the speaker as a whole. It costs about 1% of files that are good or nearly so, and 2% in SLR83. That is a small preference for files with pauses, and it is known now.
+- **Its weakest point is holes.** A flaw in a small part of the time is missed in a part of the files. When a flaw is in many files of a speaker, good files of his go out with them.
+
+**The check after it is smaller:** the frozen ranges, the medians of the level, and the medians that say whether the sound is really 48 kHz. Hum, holes, noise and clipping of each piece are still published there, and decide nothing. This does not reopen the second check, which stays failed.
+
+**What the filter hides:** how the harness behaves on a voice with hum or clipping, as real users have. **The 64 speakers of the proof are not filtered.** So a rehearsal is on clean speech and the proof is not, and a passed rehearsal promises a little less. What went out is published with names and reasons.
+
+**What the owner agreed to on 2026-12-30:** the Basque, Catalan and Galician speech of [SLR76](https://www.openslr.org/76/), [SLR69](https://www.openslr.org/69/) and [SLR77](https://www.openslr.org/77/), this filter first, then the draw, then the smaller check, and **one try**. If that collection is refused or its check fails, there is no repair and no second try, and he chooses what comes next. On the same day he put it on hold: only what was already open is finished. The licence and the indexes were read, the download of the archives was stopped at its beginning, and no sound of it was opened or judged.
+
+**Still to do before that collection is used:** the download, lists with the draw spread over the archives of the collection, their number of pieces in `selftest.PIECES` and their names in `selftest.DRAWN_FROM`, a new declaration of the check, a review and a freeze.
 
 ## 9. The loop for an AI coding agent
 
