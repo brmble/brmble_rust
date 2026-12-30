@@ -34,6 +34,8 @@ use tokio_rustls::rustls::server::{ClientHello, ResolvesServerCert};
 use tokio_rustls::rustls::sign::CertifiedKey;
 use tokio_rustls::rustls::{self, DigitallySignedStruct, DistinguishedName, SignatureScheme};
 
+use crate::window::Line;
+
 /// Longest message that a client of ours sends.
 const MAX_FRAME: usize = 64 * 1024;
 /// Channels besides the root, which is where everybody starts.
@@ -206,6 +208,7 @@ struct State {
     gone: Vec<Gone>,
     next_session: u32,
     seen: Vec<(Instant, Seen)>,
+    windows: Vec<u32>,
 }
 
 struct Shared {
@@ -242,6 +245,7 @@ impl FakeServer {
                 gone: Vec::new(),
                 next_session: 1,
                 seen: Vec::new(),
+                windows: Vec::new(),
             }),
             udp,
         });
@@ -290,6 +294,11 @@ impl FakeServer {
     /// Everything the server noticed so far.
     pub fn seen(&self) -> Vec<(Instant, Seen)> {
         self.shared.lock().seen.clone()
+    }
+
+    /// How much each client let us send at once, after its handshake.
+    pub fn windows(&self) -> Vec<u32> {
+        self.shared.lock().windows.clone()
     }
 
     pub fn count(&self, wanted: impl Fn(&Seen) -> bool) -> usize {
@@ -469,6 +478,7 @@ async fn accept(tcp: TcpListener, shared: Arc<Shared>) {
 
 async fn serve(stream: TcpStream, address: SocketAddr, shared: Arc<Shared>) {
     let _ = stream.set_nodelay(true);
+    let line = Line::of(&stream);
     let config = tls_config(shared.lock().certificate.clone());
     let Ok(mut stream) = TlsAcceptor::from(config).accept(stream).await else {
         return shared.note(Seen::HandshakeFailed);
@@ -479,6 +489,7 @@ async fn serve(stream: TcpStream, address: SocketAddr, shared: Arc<Shared>) {
         hash.as_ref().try_into().expect("20 bytes")
     });
     shared.note(Seen::Handshake { identity });
+    shared.lock().windows.extend(line.window());
     let from = Origin {
         ip: address.ip(),
         identity,

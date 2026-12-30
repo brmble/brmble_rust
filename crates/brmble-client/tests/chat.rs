@@ -297,6 +297,46 @@ fn after_the_websocket_was_away_the_rights_are_asked_again() {
     bench.until("it is gone", |bench| bench.view().is_none());
 }
 
+/// The WebSocket opens while the history is on its way, and then the rights are asked again.
+#[test]
+fn the_history_comes_once_at_the_start() {
+    let server = FakeChat::start().unwrap();
+    server.write(1, FRIEND, "hello");
+    server.hold(Some("/sync"));
+    let identity = Identity::create().unwrap();
+    let chat = start(&server, &identity, None);
+    let mut bench = Bench {
+        server,
+        identity,
+        chat,
+        news: Vec::new(),
+    };
+    bench.until("the rights are asked again", |bench| {
+        bench.is_live() && bench.asked("/channel-access") == 2 && bench.server.held() == 1
+    });
+    bench.server.hold(None);
+    bench.until("it is there", |bench| bench.texts() == ["hello"]);
+    let asked = bench.server.asked();
+    let whole = asked
+        .iter()
+        .filter(|asked| asked.path.ends_with("/sync") && !asked.address.contains("since="));
+    assert_eq!(whole.count(), 1);
+}
+
+/// Voice comes in on the same line, and what is on its way stands before it.
+#[test]
+fn the_server_can_send_little_at_once() {
+    let mut bench = Bench::ready();
+    // What a system lets through grows with what it takes in. The next request shows how much it is then.
+    for count in 1..=40 {
+        bench.server.write(1, FRIEND, &"a long story ".repeat(1200));
+        bench.until("it arrives", |bench| bench.texts().len() == count);
+    }
+    let windows = bench.server.windows();
+    assert_eq!(windows.len(), bench.server.asked().len());
+    assert!(windows.iter().all(|window| *window <= 8192), "{windows:?}");
+}
+
 /// Each change of the rights makes a new question for news.
 #[test]
 fn only_one_question_waits() {

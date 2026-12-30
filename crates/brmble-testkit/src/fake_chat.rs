@@ -38,6 +38,7 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::fake_server::{ServerCertificate, tls_config};
+use crate::window::Line;
 
 /// The name of somebody who only writes, and never logs in.
 pub const FRIEND: &str = "@friend:fake.test";
@@ -121,6 +122,7 @@ struct State {
     /// Connections, also those without a handshake.
     knocks: usize,
     handshakes: Vec<Handshake>,
+    windows: Vec<u32>,
     /// Questions for news that wait for something new.
     waiting: usize,
     sockets: usize,
@@ -166,6 +168,7 @@ impl FakeChat {
             asked: Vec::new(),
             knocks: 0,
             handshakes: Vec::new(),
+            windows: Vec::new(),
             waiting: 0,
             sockets: 0,
             endless: Arc::default(),
@@ -232,9 +235,10 @@ impl FakeChat {
         self.revoke();
     }
 
-    /// Requests with this in the path get no answer from now on.
+    /// Requests with this in the path get no answer from now on, until this is something else.
     pub fn hold(&self, part: Option<&'static str>) {
         self.shared.lock().hold = part;
+        self.shared.news.notify_waiters();
     }
 
     /// How many of those still wait.
@@ -347,6 +351,11 @@ impl FakeChat {
     /// One for each connection.
     pub fn handshakes(&self) -> Vec<Handshake> {
         self.shared.lock().handshakes.clone()
+    }
+
+    /// How much the client let us send at once, at each request. An error where we cannot know.
+    pub fn windows(&self) -> Vec<u32> {
+        self.shared.lock().windows.clone()
     }
 }
 
@@ -476,6 +485,7 @@ async fn serve(stream: TcpStream, shared: Arc<Shared>) {
     let certificate = shared.lock().certificate.clone();
     let shown = certificate.fingerprint();
     let config = tls_config(certificate);
+    let line = Line::of(&stream);
     let Ok(stream) = TlsAcceptor::from(config).accept(stream).await else {
         return;
     };
@@ -489,7 +499,10 @@ async fn serve(stream: TcpStream, shared: Arc<Shared>) {
         hash.as_ref().try_into().expect("SHA-1 has 20 bytes")
     });
     shared.lock().handshakes.push(Handshake { shown, identity });
-    let service = service_fn(move |request| answer(request, identity, shared.clone()));
+    let service = service_fn(move |request| {
+        shared.lock().windows.extend(line.window());
+        answer(request, identity, shared.clone())
+    });
     let connection = hyper::server::conn::http1::Builder::new()
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades();
@@ -553,10 +566,15 @@ async fn answer(
         });
         state.fault.clone().filter(|_| path != "/ws")
     };
-    let is_held = shared.lock().hold.is_some_and(|part| path.contains(part));
-    if is_held {
+    loop {
+        let news = shared.news.notified();
+        let mut news = std::pin::pin!(news);
+        news.as_mut().enable();
+        if !shared.lock().hold.is_some_and(|part| path.contains(part)) {
+            break;
+        }
         let _held = Held::new(&shared);
-        std::future::pending::<()>().await;
+        news.await;
     }
     match fault {
         Some(Fault::Silent) => std::future::pending().await,

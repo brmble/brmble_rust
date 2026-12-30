@@ -480,6 +480,7 @@ impl State {
             server: self.network.server.clone(),
             identity: self.network.identity.clone(),
             certificate: self.session.certificate(),
+            window: None,
         };
         let tcp = TcpLink::open(
             self.network.runtime.handle(),
