@@ -461,6 +461,12 @@ impl World {
             }
     }
 
+    fn waits_for_rights(&self) -> bool {
+        self.open_rights
+            .as_ref()
+            .is_none_or(|open| !open.is_empty())
+    }
+
     /// The chat has an answer about these.
     fn hears_rights(&mut self, channels: &[u32]) {
         if let Some(open) = &mut self.open_rights {
@@ -586,12 +592,17 @@ impl World {
             self.hears(&asked.request, status, &answer);
         }
         let before: Vec<_> = (0..TALKS).map(|talk| self.seen(talk)).collect();
+        let waits = self.waits_for_rights();
         let body = answer.to_string();
         self.chat
             .on_answer(self.now, asked.ticket, status, body.as_bytes());
         self.after();
         for (talk, (lines, count)) in before.into_iter().enumerate() {
             let now = self.seen(talk);
+            assert!(
+                !waits || now.0.is_empty() || now.0 == lines,
+                "it came with the old rights"
+            );
             // It gave up, and does not know that there is nothing.
             let gave_up = self.server.is_stuck && (count, now.1) == (0, 1);
             assert!(
@@ -606,6 +617,9 @@ impl World {
         if status == 401 {
             for asked in &mut self.asked {
                 asked.is_void = true;
+            }
+            if self.waits_for_rights() {
+                self.void_reading();
             }
             return;
         }
@@ -947,6 +961,8 @@ enum Step {
         is_back: bool,
         /// From a new start, so the whole history is on its way.
         is_start: bool,
+        /// Another answer says so while the rights are asked, and mostly after a history, a page or news came.
+        token_ends: bool,
         /// Later answers can hide what went wrong here, so mostly it looks at once.
         looks: bool,
     },
@@ -977,6 +993,10 @@ enum Move {
     ReadingArrives,
     ReadingComes,
     RightsCome,
+    /// An answer to anything else.
+    OtherComes,
+    Say,
+    TokenEnds,
     /// The WebSocket opens again.
     Check,
     Changed,
@@ -990,6 +1010,9 @@ fn moves(most: usize) -> impl Strategy<Value = Vec<Move>> {
         2 => Just(Move::ReadingArrives),
         3 => Just(Move::ReadingComes),
         2 => Just(Move::RightsCome),
+        2 => Just(Move::OtherComes),
+        1 => Just(Move::Say),
+        1 => Just(Move::TokenEnds),
         2 => Just(Move::Check),
         1 => Just(Move::Changed),
         1 => Just(Move::Older),
@@ -1000,16 +1023,24 @@ fn moves(most: usize) -> impl Strategy<Value = Vec<Move>> {
 fn flicker() -> impl Strategy<Value = Step> {
     let no = prop_oneof![4 => Just(No::Says), 1 => Just(No::Refuses), 1 => Just(No::Garbles)];
     let is_back = prop::bool::weighted(0.8);
-    let whole = (prop::bool::weighted(0.4), prop::bool::weighted(0.7));
-    let all = (0..2usize, no, moves(4), moves(6), is_back, whole);
+    let [start, end, looks] = [0.4, 0.3, 0.7].map(prop::bool::weighted);
+    let all = (
+        0..2usize,
+        no,
+        moves(4),
+        moves(6),
+        is_back,
+        (start, end, looks),
+    );
     all.prop_map(
-        |(talk, no, before, after, is_back, (is_start, looks))| Step::Flicker {
+        |(talk, no, before, after, is_back, (is_start, token_ends, looks))| Step::Flicker {
             talk,
             no,
             before,
             after,
             is_back,
             is_start,
+            token_ends,
             looks,
         },
     )
@@ -1073,6 +1104,14 @@ impl World {
                     self.comes_back(which);
                 }
             }
+            Move::OtherComes => {
+                if let Some(which) = find(self, |request| !reading(request) && !rights(request)) {
+                    self.comes_back(which);
+                }
+            }
+            // The room for two people needs no rights.
+            Move::Say => self.says(2),
+            Move::TokenEnds => self.server.tokens.push(self.server.account()),
             Move::Check => self.check_access(),
             Move::Changed => self.ask_access(),
             Move::Older => self.chat.older(&conversation(talk)),
@@ -1087,6 +1126,7 @@ impl World {
         before: Vec<Move>,
         after: Vec<Move>,
         is_back: bool,
+        token_ends: bool,
     ) {
         // A question for the history, a page or news is on its way, if there is one.
         for _ in 0..4 {
@@ -1100,6 +1140,11 @@ impl World {
         }
         for _ in 0..3 {
             self.ask();
+        }
+        if token_ends {
+            for step in [Move::ReadingComes, Move::TokenEnds, Move::OtherComes] {
+                self.moves(talk, step);
+            }
         }
         let rights = |request: &Request| matches!(request, Request::Access { .. });
         if let Some(which) = find(self, rights) {
@@ -1199,6 +1244,7 @@ impl World {
                 after,
                 is_back,
                 is_start,
+                token_ends,
                 looks,
             } => {
                 if is_start {
@@ -1209,7 +1255,11 @@ impl World {
                         self.comes_back(0);
                     }
                 }
-                self.flickers(talk, no, before, after, is_back);
+                if token_ends {
+                    // The room for two people needs no rights.
+                    self.says(2);
+                }
+                self.flickers(talk, no, before, after, is_back, token_ends);
                 if looks {
                     self.ask_access();
                     self.rests();
@@ -1865,6 +1915,24 @@ fn news_does_not_go_on_from_what_is_gone() {
     assert!(world.seen(ROOM).0.is_empty(), "only the end of it");
     world.rests();
     assert_eq!(world.seen(ROOM).0.len(), 2);
+    world.is_right();
+}
+
+/// Another answer says that the token has ended, and with it the question about the rights is gone. They are not
+/// known, so what waits for them does not show.
+#[test]
+fn nothing_shows_when_the_token_ends_while_the_rights_are_asked() {
+    let (mut world, sync) = asks_for_history();
+    world.server.allowed[ROOM] = false;
+    world.comes_back(sync);
+    world.says(2);
+    all_asked(&mut world);
+    world.server.tokens.push(0);
+    let sent = find(&world, |request| matches!(request, Request::Send { .. })).unwrap();
+    world.comes_back(sent);
+    assert_eq!(world.seen(ROOM), (Vec::new(), 0));
+    world.rests();
+    assert!(!world.is_shown(ROOM));
     world.is_right();
 }
 

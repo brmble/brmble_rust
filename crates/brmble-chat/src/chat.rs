@@ -403,6 +403,14 @@ impl Chat {
         self.asked.remove(&Kind::Page);
     }
 
+    /// Nobody waits for the rights any more. If they were not here yet, they have to be asked again, and until then what
+    /// waits for them is not for us.
+    fn give_up_access(&mut self) {
+        if self.asks_access() {
+            self.ask_access();
+        }
+    }
+
     fn asks_access(&self) -> bool {
         self.access.is_old
             || !self.access.questions.is_empty()
@@ -461,6 +469,7 @@ impl Chat {
     /// The program ends. From now on only the read positions leave, without a pause between them.
     pub fn close(&mut self) {
         self.closes = true;
+        self.give_up_access();
         self.asked.retain(|kind, _| *kind == Kind::Read);
     }
 
@@ -939,6 +948,7 @@ impl Chat {
                     self.stop = Some(Stop::TokenRefused);
                 }
                 self.needs_token = true;
+                self.give_up_access();
                 self.asked.clear();
             }
             // The server will not change its mind.
