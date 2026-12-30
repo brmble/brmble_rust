@@ -1158,11 +1158,8 @@ impl Chat {
                 .filter_map(|event| event.renames.take()),
         );
         self.add_names(names);
-        for event in &mut news.events {
-            if self.arrives(id, event) && event.transaction.is_none() {
-                // The server did not say it, but we know that it is one that we sent.
-                event.transaction = Some(String::new());
-            }
+        for event in &news.events {
+            self.arrives(id, event);
         }
         let Some(place) = self.places.get_mut(id) else {
             return;
@@ -1172,11 +1169,9 @@ impl Chat {
         self.changed.insert(place.conversation.clone());
     }
 
-    /// A message is among the others now. If it is ours, it does not wait any more. Whether it was one that waited.
-    fn arrives(&mut self, room: &str, event: &Event) -> bool {
-        let Some(login) = &self.login else {
-            return false;
-        };
+    /// A message is among the others now. If it is ours, it does not wait any more.
+    fn arrives(&mut self, room: &str, event: &Event) {
+        let Some(login) = &self.login else { return };
         // One that was for somebody else stays, or the users of plain Mumble who are here now would get it.
         let is_it = |it: &Outgoing| {
             let is_same = it.event.as_deref() == Some(&event.id)
@@ -1185,20 +1180,18 @@ impl Chat {
             let is_ours = it.room == room && event.author.user.as_deref() == Some(&it.account);
             is_same && is_ours && !is_moved(it, login, &self.places)
         };
-        let Some(place) = self.outgoing.iter().position(is_it) else {
-            return false;
-        };
-        let message = self.outgoing.remove(place);
-        self.waits.remove(&Kind::Send);
-        // It can be here before the answer that says that the server has it.
-        if message.sending != Sending::Stored {
-            self.stored.push(Stored {
-                id: message.id,
-                conversation: message.conversation,
-                text: message.text,
-            });
+        if let Some(place) = self.outgoing.iter().position(is_it) {
+            let message = self.outgoing.remove(place);
+            self.waits.remove(&Kind::Send);
+            // It can be here before the answer that says that the server has it.
+            if message.sending != Sending::Stored {
+                self.stored.push(Stored {
+                    id: message.id,
+                    conversation: message.conversation,
+                    text: message.text,
+                });
+            }
         }
-        true
     }
 
     fn on_stored(&mut self, transaction: &Transaction, body: &[u8]) -> Result<(), Shape> {
