@@ -22,8 +22,8 @@ Then this does not take the one that is best for the program:
 
 - Only zeros are between them. Then nothing was said there, and it does not matter which it was.
 - Other cuts, or another start or end, give the same packets, because the sound there is too soft to be sent. If one of
-  those has sound from a time that was closed, the packet is unknown, and in `near`. For another start
-  `ANOTHER_START_IS_UNKNOWN` says that. Without it such a packet is good, and it is named either way.
+  those has sound from a time that was closed, the packet is unknown, and in `near`. **Another start is the exception:**
+  such a packet is good, and it is named. That is looser than it was, see `ANOTHER_START_IS_UNKNOWN`.
 - The very same sound is in a time that was closed as well. A microphone does not do that, but a made-up sound can. Then
   the packet is unknown, and in `near`.
 
@@ -95,9 +95,9 @@ ALLOWED = 1e-4  # so many of all packets may be unknown, if they are far from an
 TURN = 0.02
 # An utterance can begin up to 12 ms earlier with the very same bytes, if the sound there is too soft to be sent. Is its
 # first packet unknown if that earlier sound would be from a time that was closed? All that a listener gets is explained
-# by sound that was allowed, but the packets cannot tell that the program did not take the earlier one. This rule is as
-# strict as it was from the start, and only the owner can change it.
-ANOTHER_START_IS_UNKNOWN = True
+# by sound that was allowed, but the packets cannot tell that the program did not take the earlier one. It was unknown
+# until the owner decided on 2026-12-30 that such a packet is good, with one of the second session known.
+ANOTHER_START_IS_UNKNOWN = False
 AFTER = 3  # packets after an unknown one that are unknown as well
 # Seconds. How old the first sound of a packet can be when it leaves: what can wait in the program, and itself.
 OLDEST = BEHIND / SR + 0.01

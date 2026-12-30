@@ -26,9 +26,9 @@ def session(tmp_path, monkeypatch):
         event = None if good else mute_verdict.EVENTS[int(name.split("-")[1])]
         leaves = [one["folder"].split("/")[1] + "/try1" for one in of]
         over = [] if good else [{"recording": leaf, "event": event} for leaf in leaves]
-        judge = {"judge": "j", "status": "green" if good else "no verdict", "over": over}
+        judge = {"judge": "j", "status": "green" if good else "no verdict", "over": over, "begins_late": []}
         accounts = [{"recording": leaf, "outside": [], "from_closed": [] if good else [{}]} for leaf in leaves]
-        account = {"tool": "a", "status": "good" if good else "found", "accounts": accounts}
+        account = {"tool": "a", "status": "good" if good else "found", "accounts": accounts, "another_start": 0}
         for change in changes:
             change(name, judge, account)
         for path, says in (("report.json", judge), ("account/report.json", account)):
@@ -61,6 +61,24 @@ def test_green_if_all_three_rules_are_true(session):
     assert len(r["reports"]) == 9 and all(len(value) == 64 for of in r["reports"].values() for value in of.values())
     text = mute_verdict.markdown(r)
     assert text.startswith("# The second session: green") and "| 4 | key-udp-0 | key up | 1 | 1 | yes |" in text
+
+
+def test_what_does_not_count_is_in_the_verdict(session):
+    """The owner made both rules looser with an outcome known. So nobody may have to look for it in another report."""
+    late = [{"recording": "mute-udp-1/try1", "at": 17.8, "lost": 1103.5, "rule": 103.5, "judged": True}]
+
+    def change(name, judge, account):
+        if name == "good":
+            judge["begins_late"], account["another_start"] = late, 2
+
+    assert "Not counted" not in mute_verdict.markdown(session.run())
+    (session.root / mute_verdict.JUDGED).unlink()
+    session.changes.append(change)
+    r = session.run()
+    text = mute_verdict.markdown(r)
+    assert r["status"] == "green" and (r["begins_late"], r["another_start"]) == (late, 2)
+    assert "lost more than the limit: **1**" in text and "**1103.5 ms**, and at most 1000.0 ms more" in text
+    assert "with every bit the same: **2**" in text
 
 
 def judge_red(name, judge, account):

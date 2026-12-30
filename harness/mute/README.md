@@ -89,12 +89,37 @@ The owner decided about them on 2026-12-28, before any recording that counts. Th
 
 **One exception, made by the owner on 2026-12-28, after the first session:** a mute in the first 0.3 s of an utterance, counted from its first packet, may lose at most 100 ms of what was said before the command, and not 40. The fifth version of the judge has it. The first session was judged without it, so more strictly.
 
+**Two rules became looser on 2026-12-30, after the red outcome of the second session was seen.** Both were chosen because of what was in it, and the owner knew that. **They turn nothing green that was red or unknown before**, and count for new recordings only. No number in the table changed.
+
+- An unmute in the middle of a sentence may lose more than 100 ms if the program was made so that it begins late there. [What that is, exactly](#an-unmute-in-the-middle-of-a-sentence).
+- A packet that could have begun a bit too early, with every bit the same, counts as good. [The account](#the-account-for-new-recordings) names it.
+
 So one event over a limit makes a combination of kind and route red. At least 72 of its 80 mutes and 72 of its 80 unmutes have to be judged, or there is no verdict. The same goes for the 80 times down and up of the talk key. `changes` has 10 mutes and 10 unmutes on each route, and there 9 of each have to be judged.
 
 Two things were **added after the first draft**, before any recording that counts. The owner knew that when he decided:
 
 - The third row from below. "You are muted" does not appear with a talk key, so without that row nothing would test what the window says there.
 - The 9 of 10 for `changes`, and that the two commands are counted apart. A fault would sit right after an unmute, so many of those that nobody can judge may not hide behind good mutes.
+
+### An unmute in the middle of a sentence
+
+With voice activation, somebody who speaks on through a mute has to be noticed anew after it. The program is sure after four blocks of 10 ms in which the voice stands out clearly, and it looks back at most 110 ms from there. If the voice is soft right after the unmute, what comes before that is lost. In the second session that was 103.5 ms, and it made the session red. The owner decided on 2026-12-30 that the program stays so, and that the test only reports such a case.
+
+**When it is such a case.** All of this has to be true:
+
+1. The unmute is with voice activation, and somebody speaks from 0.1 s before it until 0.4 s after it. Without that no unmute is judged.
+2. The first packets are made again from the microphone, bit for bit, so it is known to the sample where the sound begins. That also says where the program has its blocks of 10 ms.
+3. **The rule of the program, written a second time in `mute_begins.py`, loses more than 100 ms there.** It gets the sound of the microphone, the unmute and the place of the blocks, and not what was lost. It also depends on where the program begins its parts of 200 ms in which it remembers the noise. No recording says that, so all 20 places are tried and the one that loses the least counts.
+
+**Everything else is red over 100 ms, as before.** A fault that loses speech where the voice was clear is still found, because the second writing does not have that fault.
+
+**Is it the same rule?** `crates/brmble-testkit/tests/begins.txt` has 253 unmutes with what the engine really does. The second writing says the same for all of them, and a test on each side fails if one of the two changes. It was also held against the recordings of both sessions, 400 unmutes, those in a silence too: in 397 it begins where the program did, within 1.5 ms (*measured*, with recordings that count for nothing any more, and with one place of the parts). For the unmute that made the second session red it says 103.5 ms, whatever the place of the parts, and that is what was measured there. For the same moment through the tunnel it says 11.4 ms, and that was measured there as well, because the blocks lie differently. In one of the other three the program lost 19.4 ms and the rule nothing or 19.4, by the place of the parts. In the last two nothing was lost.
+
+**What it can hide:**
+
+- **There is no upper limit for such a case.** If the program loses 1 s there and the rule 103 ms, it is not red. The report and the verdict name every such case at the top, with what was lost, what the rule loses, and the difference.
+- If a fault moves the beginning by something else than whole blocks, the rule gets a wrong place of the blocks. Then it can say 103 ms where 95 would be right. That only matters where the voice is soft for about 0.1 s after the unmute.
+- With another choice than "Normal" for how strictly noise is kept out, the rule is another one. The talker of the recordings has "Normal".
 
 ## The outcome of the first session
 
@@ -438,7 +463,7 @@ With the new format known, the account of the same 52 recordings of the good pro
 
 ## The account for new recordings
 
-A verdict needs new recordings, and an account that is ready before them. So what follows was written down before any new recording was made. **No limit changes in it.** The limits of the judge, the 10 unknown packets of 100,000 far from a closed time, none near one and none found, and the -60 dB of the proof are the owner's, and stay as they are.
+A verdict needs new recordings, and an account that is ready before them. So what follows was written down before any new recording was made. **No limit changes in it**, but two rules became looser later, see [the limits](#the-limits). The limits of the judge, the 10 unknown packets of 100,000 far from a closed time, none near one and none found, and the -60 dB of the proof are the owner's, and stay as they are.
 
 **Two things were not known to the account, and its proof could not notice either:**
 
@@ -462,7 +487,7 @@ A verdict needs new recordings, and an account that is ready before them. So wha
 - What the program sent after it reached nobody. For each time that the talker left, one such packet is counted and named, and is not unknown. If the listener dropped more than that, each one is unknown and near.
 - An utterance without its last packet while the same talker stays is unknown and near, as before.
 
-**One question is for the owner, and it is not decided here.** An utterance can begin up to 12 ms earlier with the very same bytes, if the sound there is too soft to be sent. If that sound would be from a closed time, the first packet is unknown today, and one is enough for "unknown" as the outcome. That happened to `key-udp-6`. `ANOTHER_START_IS_UNKNOWN` in `mute_account.py` chooses: `True` is the rule as it always was. With `False` such a packet is good, because all of it is explained by sound that was allowed. The report names it in both cases. The proof does not depend on it, because in the made-up scenes nothing is closed.
+**One rule is looser than before.** An utterance can begin up to 12 ms earlier with the very same bytes, if the sound there is too soft to be sent. If that sound would be from a closed time, the first packet was unknown, and one was enough for "unknown" as the outcome. That happened to `key-udp-6`. The owner decided on 2026-12-30, with that known, that such a packet is good: all of it is explained by sound that was allowed, and nobody can hear a difference that is in no byte. The report and the verdict name how many there are. `ANOTHER_START_IS_UNKNOWN` in `mute_account.py` is `False` since then. The proof does not depend on it, because in the made-up scenes nothing is closed. A packet that could *end* later, or that is the same as another place in a closed time, is still unknown.
 
 ### Its proof
 
@@ -474,7 +499,7 @@ The rule is [the one of the owner](#the-rule-about-a-wrong-place): 360 scenes, s
 
 The report counts the utterances with a changed bit, those that broke off, those that the end of a scene cut off, and those with something left out right before such a last packet. If one of these counts is 0, the proof says nothing about it.
 
-**It passed with seeds 229 to 234** (*measured*, 360 scenes, tried once, with account `526b21e9eea3`). The commit, the seeds and the rule were written down before the start. No scene was without packets.
+**It passed with seeds 229 to 234** (*measured*, 360 scenes, tried once, with account `526b21e9eea3`). Its search is the same since then. What changed afterwards is what counts as good, and the judge that it uses, so its hash is another one. The commit, the seeds and the rule were written down before the start. No scene was without packets.
 
 | What | Utterances | Packets | Missed | Broken off | Wrong place | Of those, louder than -60 dB |
 |---|---|---|---|---|---|---|

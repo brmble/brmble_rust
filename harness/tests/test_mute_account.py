@@ -255,8 +255,8 @@ def test_the_account_asks_how_far_every_piece_can_reach(monkeypatch, strict):
 
 @pytest.mark.parametrize("strict", [True, False])
 def test_another_start_that_was_closed(monkeypatch, strict):
-    """The rule is strict until the owner says something else, and the report names the packet in both cases."""
-    assert mute_account.ANOTHER_START_IS_UNKNOWN
+    """The owner decided that it is good, with one of the second session known. The report names it either way."""
+    assert not mute_account.ANOTHER_START_IS_UNKNOWN
     monkeypatch.setattr(mute_account, "ANOTHER_START_IS_UNKNOWN", strict)
 
     def widen(trace):

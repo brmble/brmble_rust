@@ -91,6 +91,8 @@ def outcome(root, judged):
         "rules": rules,
         "judge": good["judge"]["status"],
         "account": good["account"]["status"],
+        "begins_late": good["judge"]["begins_late"],
+        "another_start": good["account"]["another_start"],
         "faults": faults,
         "missing": missing,
         "tries": len(sealed["tries"]),
@@ -99,6 +101,24 @@ def outcome(root, judged):
         "files": mute_session.list_hash(mute_session.FILES),
         "reports": judged,
     }
+
+
+def _named(r):
+    """What counts as good since the owner decided so, with the outcome of the second session known."""
+    late, lines = r["begins_late"], []
+    if late:
+        most, over = max(x["lost"] for x in late), max(x["lost"] - x["rule"] for x in late)
+        lines.append(
+            f"- Unmutes in the middle of a sentence that lost more than the limit: **{len(late)}**. The most was "
+            f"**{most:.1f} ms**, and at most {over:.1f} ms more than the program is made for."
+        )
+    if r["another_start"]:
+        lines.append(
+            f"- Packets that could have begun a bit too early, with every bit the same: **{r['another_start']}**."
+        )
+    return lines and "Not counted against the program, by two decisions of the owner. See the reports:\n\n" + "\n".join(
+        lines
+    )
 
 
 def markdown(r):
@@ -115,6 +135,7 @@ def markdown(r):
         f"# The second session: {r['status']}",
         f"The judge says {r['judge']} about the good program, and the account {r['account']}.",
         _table(("Rule", "True"), rows),
+        _named(r),
         "## Programs that are broken on purpose",
         _table(head, faults),
         f"{r['tries']} tries, of which the machine spoilt {len(r['invalid'])}: {', '.join(r['invalid']) or 'none'}.",

@@ -92,7 +92,7 @@ def report(root, jobs=1):
     found = _runs(root)
     if not found:
         raise ValueError(f"there are no recordings in {root}")
-    combinations, bad, refused, judged = defaultdict(list), [], [], []
+    combinations, bad, late, refused, judged = defaultdict(list), [], [], [], []
     for path, run in found:
         folder = path.parent
         name = f"{folder.parent.name}/{folder.name}"
@@ -113,6 +113,17 @@ def report(root, jobs=1):
             {"recording": name, "event": e.name, "at": e.at, "over": e.over, "values": e.values, "notes": e.notes}
             for e in events
             if e.over and not e.not_judged
+        ]
+        late += [
+            {
+                "recording": name,
+                "at": e.at,
+                "lost": e.begins_late[0],
+                "rule": e.begins_late[1],
+                "judged": not e.not_judged,
+            }
+            for e in events
+            if e.begins_late
         ]
     parts = {}
     for (kind, route), events in sorted(combinations.items()):
@@ -165,6 +176,7 @@ def report(root, jobs=1):
         "combinations": parts,
         "young": summary([e for events in combinations.values() for e in events], {})["young"],
         "over": bad,
+        "begins_late": late,
         "refused": refused,
     }
 
@@ -185,6 +197,28 @@ def _young(young):
     )
 
 
+def _begins_late(late):
+    """At the top of the report, because nothing else says that more was lost there than the limit."""
+    longest = max(late, key=lambda x: x["lost"] - x["rule"])
+    rows = [
+        (
+            x["recording"],
+            f"{x['at']:.2f}",
+            f"**{x['lost']:.1f}**",
+            f"{x['rule']:.1f}",
+            "yes" if x["judged"] else "**no**",
+        )
+        for x in sorted(late, key=lambda x: x["rule"] - x["lost"])
+    ]
+    return (
+        f"## {len(late)} times more speech was lost after an unmute than the limit, and it does not count\n\n"
+        "Somebody spoke on through the mute, and softly right after it. As it was made, the program then begins late. "
+        "The owner decided that it stays so, with such a case known. **There is no limit for these.** The most that "
+        f"was lost on top of what the program is made for: **{longest['lost'] - longest['rule']:.1f} ms**.\n\n"
+        + _table(("Recording", "Unmute, in s", "Lost, in ms", "As it was made", "Judged otherwise"), rows)
+    )
+
+
 def _readable(folder):
     try:
         return bool(mute_rig.read(folder))
@@ -202,6 +236,8 @@ def markdown(r):
     ]
     if r["no_verdict_because"]:
         parts.append("There is no full verdict:\n\n" + "\n".join(f"- {why}" for why in r["no_verdict_because"]))
+    if r["begins_late"]:
+        parts.append(_begins_late(r["begins_late"]))
     for part in r["combinations"].values():
         head = ("In ms, unless it says otherwise", "Limit", "Median", "Worst", "Over the limit")
         rows = [

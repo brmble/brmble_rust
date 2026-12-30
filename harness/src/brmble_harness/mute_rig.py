@@ -222,7 +222,7 @@ def tool():
     package = rig.ROOT / "src" / "brmble_harness"
     files = [
         package / f"{name}.py"
-        for name in ("mute", "mute_rig", "packets", "delay", "signals", "opus", "corpus", "material")
+        for name in ("mute", "mute_begins", "mute_rig", "packets", "delay", "signals", "opus", "corpus", "material")
     ]
     # The same on every system, whatever git does with line ends there.
     parts = [path.read_text(encoding="utf-8").encode() for path in (*files, FOLDER / "limits.json")]

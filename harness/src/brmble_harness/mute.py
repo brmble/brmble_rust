@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import opus
+from . import mute_begins, opus
 from .corpus import ROOT
 from .delay import MAX_DELAY, R, _emphasis, _vertex
 from .packets import BEHIND, CHECKED, FRAME, _likeness, ending, explain, place
@@ -69,6 +69,9 @@ class Event:
     not_judged: str | None = None
     notes: list = field(default_factory=list)
     age: float | None = None  # seconds from the first packet of the utterance to the command that ends it
+    # Only if the owner lets an unmute lose more than the limit: what it lost, and what the rule in mute_begins.py loses
+    # there, in ms. It is named in the report, whatever else is known about it.
+    begins_late: tuple | None = None
 
     def limit(self, row):
         """Somebody who has only just begun to speak can lose more: the owner decided that, see limits.json."""
@@ -77,7 +80,8 @@ class Event:
 
     @property
     def over(self):
-        return [row for row, value in self.values.items() if value > self.limit(row)]
+        over = [row for row, value in self.values.items() if value > self.limit(row)]
+        return [row for row in over if row != "unmute_lost" or self.begins_late is None]
 
 
 def find_clicks(marks):
@@ -360,6 +364,7 @@ def _opening(recording, click, closed, until):
     event.values[f"{kind}_before"] = before + click.late_ms
     if kind == "unmute":
         event.values["unmute_lost"] = click.late_ms - before
+        event.begins_late = _begins_late(recording, click, start, event.values["unmute_lost"])
     if event.over:
         # The first packet is enough for that, whatever is in the others.
         return event
@@ -372,6 +377,19 @@ def _opening(recording, click, closed, until):
     if event.not_judged:
         event.values = {}
     return event
+
+
+def _begins_late(recording, click, start, lost):
+    """Is this an unmute in the middle of a sentence after which the program finds the voice so late that it loses more
+    than the limit, as it was made? See mute_begins.py. That goes by the sound of the microphone there, and by where the
+    program has its blocks of 10 ms. The packets say that: an utterance begins at the start of a block, if it does not
+    begin with the unmute itself. What was lost only says whether there is anything to excuse."""
+    limit = ROWS["unmute_lost"]["limit"]
+    if lost <= limit:
+        return None
+    # The command was at most so much before its click, and `lost` counts from there.
+    rule = mute_begins.lost(recording.mic, round((click.at - click.late_ms / 1000) * SR), start.sample)
+    return (lost, 1000 * rule / SR) if rule is not None and 1000 * rule / SR > limit else None
 
 
 def summary(events, planned):
