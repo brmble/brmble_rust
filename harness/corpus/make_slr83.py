@@ -1,12 +1,16 @@
 """Draw the speakers and lines of the next rehearsals from SLR83, by the rule in docs/research/03, section 8.4, H.
 
 usage: uv run python corpus/make_slr83.py FOLDER          the draw, from names, texts and sizes. Fetches no sound
+       uv run python corpus/make_slr83.py FOLDER --second-check  lines for the speakers who were for checks and not used
        uv run python corpus/make_slr83.py FOLDER --files  fetches the files of the lists and adds their SHA-256
 
 FOLDER is where everything from the web comes. The draw happens once: a second one is an owner decision. What the rule
 leaves open and is fixed here, before the draw: one random.Random(20261230) decides everything, in the order in which
 this file asks it, and the speakers of a list stand in a shuffled order. Otherwise the four talkers of a mix would come
 from one archive.
+
+The second check was agreed on 2026-12-30, after the first one had failed. It leaves nothing to choose: the draw is done
+again from its beginning, has to give the lists that are committed, and goes on with the same random numbers.
 """
 
 import csv
@@ -35,7 +39,7 @@ MANIFEST = MANIFESTS / "slr83.json"
 SEED = 20261230
 SPEAKERS, OUTSIDE_WALES = 120, 101
 LISTS, IN_A_LIST, PIECES = ("rehearsal-3", "rehearsal-4", "rehearsal-5"), 30, 4
-CHECK, CHECK_PIECES, FEWEST = "check", 12, 96
+CHECK, SECOND_CHECK, CHECK_PIECES, FEWEST = "check", "check-2", 12, 96
 HEADER = 44  # bytes before the samples of a plain wav file. Every file that is fetched is held against this
 
 
@@ -164,6 +168,24 @@ def lines(split, speakers, number, texts, files, rng):
 def draw(folder):
     if MANIFEST.exists():
         sys.exit("The lists are drawn already. A second draw is an owner decision.")
+    write(_draw(folder)[0])
+
+
+def draw_second_check(folder):
+    """12 pieces of each speaker who was for checks and was not used. No new choice, see the top of this file."""
+    known = json.loads(MANIFEST.read_text())["splits"]
+    if SECOND_CHECK in known:
+        sys.exit("The second check is drawn already.")
+    splits, unused, texts, files, rng = _draw(folder)
+    if {k: [e["name"] for e in v] for k, v in splits.items()} != {k: [e["name"] for e in v] for k, v in known.items()}:
+        sys.exit("The first draw does not come out as it is committed. Nothing is drawn.")
+    entries = lines(SECOND_CHECK, unused, CHECK_PIECES, texts, files, rng)
+    print(f"{SECOND_CHECK}: {', '.join(unused)}: {len(entries)} lines, {sum(e['size'] for e in entries) / 1e6:.0f} MB")
+    write(known | {SECOND_CHECK: entries})
+
+
+def _draw(folder):
+    """(the lists and the check, who was not used, and what a draw goes on with: texts, files, random numbers)"""
     texts = index(folder)
     away = [s for s in texts if archive(s).startswith("welsh")]
     if len(texts) != SPEAKERS or len(texts) - len(away) != OUTSIDE_WALES:
@@ -191,7 +213,7 @@ def draw(folder):
         print(f"{k}: {len(those)} speakers {sorts}, {len(entries)} lines, "
               f"{sum(e['size'] for e in entries) / 1e6:.0f} MB")  # fmt: skip
     print(f"not used: {', '.join(unused)}; left out: {', '.join(sorted(set(texts) - set(enough))) or 'nobody'}")
-    write(splits)
+    return splits, unused, texts, files, rng
 
 
 def politely(*what):
@@ -253,4 +275,5 @@ def write(splits):
 
 
 if __name__ == "__main__":
-    (fetch if "--files" in sys.argv[2:] else draw)(Path(sys.argv[1]))
+    what = {"--files": fetch, "--second-check": draw_second_check}
+    next((f for name, f in what.items() if name in sys.argv[2:]), draw)(Path(sys.argv[1]))
