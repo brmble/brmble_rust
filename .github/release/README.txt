@@ -27,7 +27,8 @@ New: Brmble says when there is a new version, and gets it if you click "Update".
 downloaded by hand, as before.
 
 - At its start and every 3 hours, Brmble asks GitHub which versions there are. GitHub then sees your network address,
-  as with every page that you open there. Brmble sends nothing else about you.
+  as with every page that you open there. Brmble sends nothing else about you. Windows can also ask the company that
+  made GitHub's certificate whether that is still good, and then they see your address too.
   To switch this off: "New versions of Brmble" in the settings.
 - Nothing is downloaded before you click "Update", and nothing is replaced before you click "Restart". During a call
   Brmble only says that there is something. If you connect during the download, it stops.
