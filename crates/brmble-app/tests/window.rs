@@ -16,14 +16,69 @@
 
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use brmble_testkit::fake_server::{FakeServer, LOBBY, Seen};
 use serde_json::Value;
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_ENDSESSION, WM_QUERYENDSESSION};
 
 const PATIENCE: Duration = Duration::from_secs(60);
+
+/// The messages of Windows to one program.
+mod session {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ENDSESSION_CLOSEAPP, EnumWindows, GetWindowThreadProcessId, SMTO_NORMAL,
+        SendMessageTimeoutW,
+    };
+    use windows_sys::core::BOOL;
+
+    struct Search {
+        program: u32,
+        found: Vec<HWND>,
+    }
+
+    /// The windows on the desktop, also hidden ones, that belong to this program.
+    pub fn windows_of(program: u32) -> Vec<HWND> {
+        unsafe extern "system" fn look(window: HWND, search: LPARAM) -> BOOL {
+            // SAFETY: `EnumWindows` below passes this on during its call, and nobody else uses it then.
+            let search = unsafe { &mut *(search as *mut Search) };
+            let mut owner = 0;
+            // SAFETY: `owner` is there for the whole call. A window that is gone leaves it at 0.
+            unsafe { GetWindowThreadProcessId(window, &mut owner) };
+            if owner == search.program {
+                search.found.push(window);
+            }
+            1
+        }
+        let found = Vec::new();
+        let mut search = Search { program, found };
+        // SAFETY: `look` has the right form, and `search` outlives the call.
+        unsafe { EnumWindows(Some(look), &raw mut search as LPARAM) };
+        search.found
+    }
+
+    /// `None` if nobody answered.
+    pub fn send(window: HWND, message: u32, value: usize) -> Option<usize> {
+        let (mut answer, why) = (0, ENDSESSION_CLOSEAPP as LPARAM);
+        // SAFETY: these messages have no pointers in them, and `answer` is there for the whole call.
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                window,
+                message,
+                value,
+                why,
+                SMTO_NORMAL,
+                10_000,
+                &mut answer,
+            )
+        };
+        (sent != 0).then_some(answer)
+    }
+}
 
 struct App(Child);
 
@@ -152,6 +207,28 @@ impl App {
         let asked = Command::new("taskkill").args(["/PID", &pid]).output();
         assert!(asked.unwrap().status.success());
         self.wait_until_gone();
+    }
+
+    /// Asks every window of this program whether the session may end, and then says whether it does. Gives the time
+    /// until the program was gone, or until it heard that it goes on.
+    fn end_session(&mut self, ends: bool) -> Duration {
+        // The program cannot give its number to another one, because this test still has a handle of it.
+        let windows = session::windows_of(self.0.id());
+        assert!(!windows.is_empty());
+        for window in &windows {
+            assert_eq!(session::send(*window, WM_QUERYENDSESSION, 0), Some(1));
+        }
+        let start = Instant::now();
+        for window in windows {
+            // Nothing answers any more once the program has ended.
+            let answer = session::send(window, WM_ENDSESSION, usize::from(ends));
+            assert!(ends || answer.is_some());
+        }
+        while ends && self.0.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < PATIENCE, "the program goes on");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        start.elapsed()
     }
 
     fn wait_until_gone(mut self) {
@@ -461,13 +538,8 @@ fn the_talk_button_sends_while_somebody_holds_it() {
     app.close();
 }
 
-#[test]
-fn a_key_is_chosen_and_opens_the_microphone() {
-    let folder = data("key");
-    let server = FakeServer::start("").unwrap();
-    let app = App::with_data(&folder, "960x600");
-    app.connect(server.address(), "Rook", "");
-    app.wait_for("voice-state", "Speak to send");
+/// In the settings, which stay open.
+fn choose_f8(app: &App) {
     app.ask(&["click", "open-settings"]);
     for (seen, id) in [
         ("settings-microphone", "settings-mode-key"),
@@ -488,6 +560,16 @@ fn a_key_is_chosen_and_opens_the_microphone() {
     app.wait_for("voice-state", "Let go of F8 first");
     app.keyboard("up 42");
     app.wait_for("voice-state", "Hold F8 to talk");
+}
+
+#[test]
+fn a_key_is_chosen_and_opens_the_microphone() {
+    let folder = data("key");
+    let server = FakeServer::start("").unwrap();
+    let app = App::with_data(&folder, "960x600");
+    app.connect(server.address(), "Rook", "");
+    app.wait_for("voice-state", "Speak to send");
+    choose_f8(&app);
     let voice = || {
         let seen = server.seen().into_iter();
         let voice = seen.filter_map(|(_, seen)| match seen {
@@ -526,6 +608,70 @@ fn a_key_is_chosen_and_opens_the_microphone() {
     app.close();
     let settings = std::fs::read_to_string(folder.join("settings.json")).unwrap();
     assert!(settings.contains("\"key:0042\""), "{settings}");
+}
+
+/// With the messages that Windows sends at the end of a session, and an installer that closes the program. They only
+/// go to the windows of the program of this test.
+#[test]
+fn the_call_and_the_settings_end_with_the_session() {
+    let folder = data("session");
+    let server = FakeServer::start("").unwrap();
+    let mut app = App::with_data(&folder, "1280x800");
+    app.connect(server.address(), "Rook", "");
+    app.wait_for("voice-state", "Speak to send");
+    choose_f8(&app);
+    // Whether each packet was the end. One that came after the connection closed counts too.
+    let voice = || {
+        let seen = server.seen().into_iter();
+        let voice = seen.filter_map(|(_, seen)| match seen {
+            Seen::Voice { last, .. } | Seen::TooLate { last, .. } => Some(last),
+            _ => None,
+        });
+        voice.collect::<Vec<_>>()
+    };
+    let left = || server.count(|seen| matches!(seen, Seen::Left(_)));
+    app.keyboard("down 42");
+    app.wait_for("voice-state", "Sending");
+
+    // Another program does not want it, so the session goes on.
+    app.end_session(false);
+    std::thread::sleep(Duration::from_millis(500));
+    let before = voice().len();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(voice().len() > before + 50, "the call does not go on");
+    app.wait_for("voice-state", "Sending");
+    assert_eq!(left(), 0);
+
+    app.scroll("settings-key", "250");
+    // A virus scanner has the file of the settings just when something changes.
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .share_mode(0)
+        .open(folder.join("settings.new"))
+        .unwrap();
+    app.ask(&["click", "settings-steady-soften"]);
+    std::thread::sleep(Duration::from_millis(100));
+    let took = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        app.end_session(true)
+    });
+    println!("the program ended {took:?} after the message");
+    assert!(took < Duration::from_secs(4), "Windows waits 5 s: {took:?}");
+    // What is on its way still arrives.
+    std::thread::sleep(Duration::from_millis(500));
+    let settings = std::fs::read_to_string(folder.join("settings.json")).unwrap();
+    let saved = settings.contains("\"suppress_noise\": true");
+    let (ends, left) = (voice().last().copied(), left());
+    println!(
+        "setting saved: {saved}, last packet is the end: {ends:?}, connections closed: {left}"
+    );
+    assert!(saved, "{settings}");
+    assert_eq!((ends, left), (Some(true), 1));
 }
 
 #[test]

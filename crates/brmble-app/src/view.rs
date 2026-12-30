@@ -57,12 +57,14 @@ const SMALLEST: (f32, f32) = (960., 600.);
 
 /// Opens the window and returns when it is closed.
 ///
-/// Calls `shown` once the window is there: after its first picture, or if nobody can see it.
+/// Calls `shown` once the window is there: after its first picture, or if nobody can see it. Calls `session_ends`
+/// if Windows ends the program while the window is open. **Then this mostly does not return**, see [`before_the_end`].
 pub fn run(
     front: Front,
     changes: Receiver<()>,
     (width, height): (f32, f32),
     shown: impl FnOnce() + 'static,
+    session_ends: impl FnOnce() + 'static,
 ) {
     let app = gpui_platform::application().with_assets(look::Assets);
     app.run(move |cx| {
@@ -78,6 +80,7 @@ pub fn run(
             cx.set_reduce_motion(true);
         }
         prepare(cx);
+        before_the_end(session_ends, cx);
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -103,6 +106,22 @@ pub fn run(
         })
         .detach();
     });
+}
+
+/// At `WM_ENDSESSION`, GPUI ends the program itself as soon as this is done. It waits only 200 ms for a future, so
+/// `session_ends` has to do its waiting right here. A user who closes the window also gets here, but then no window is
+/// left and [`run`] returns: whoever called it takes all the time that he needs.
+fn before_the_end(session_ends: impl FnOnce() + 'static, cx: &App) {
+    let mut session_ends = Some(session_ends);
+    cx.on_app_quit(move |cx| {
+        if !cx.windows().is_empty()
+            && let Some(session_ends) = session_ends.take()
+        {
+            session_ends();
+        }
+        async {}
+    })
+    .detach();
 }
 
 /// The program that this one replaced goes away after this, and without it there is no way back. So a window

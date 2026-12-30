@@ -149,3 +149,23 @@ fn the_settings_say_what_a_question_to_github_means(cx: &mut TestAppContext) {
     bench.publish();
     assert!(!bench.nodes().iter().any(|(id, _)| id == "settings-updates"));
 }
+
+/// Whoever closes the window, or lets it close for the new version, still gets all that comes after it.
+#[gpui::test]
+fn only_a_session_that_ends_does_not_wait_for_the_window(cx: &mut TestAppContext) {
+    for closed_before in [false, true] {
+        let ended = Rc::new(std::cell::Cell::new(false));
+        cx.update(|cx| {
+            let ended = ended.clone();
+            before_the_end(move || ended.set(true), cx);
+        });
+        let bench = Bench::new(Scene::UpdateReady, cx);
+        if closed_before {
+            bench.cx.update(|window, _| window.remove_window());
+        }
+        assert_eq!(bench.cx.windows().is_empty(), closed_before);
+        // What GPUI does at WM_ENDSESSION, and also after the last window.
+        cx.update(|cx| cx.shutdown());
+        assert_eq!(ended.get(), !closed_before);
+    }
+}
