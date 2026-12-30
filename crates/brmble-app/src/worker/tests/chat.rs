@@ -8,10 +8,12 @@ use crate::chat::{Person, What};
 use crate::link::Words;
 
 pub fn say(program: &mut Program, number: u64, words: &str) {
-    let channel = program.model().own_channel().unwrap();
+    let model = program.model();
+    let channel = model.own_channel().unwrap();
     program.send(Intent::Say {
         number,
         channel,
+        owner: model.chat.owner(channel),
         to: None,
         words: Words(words.into()),
     });
@@ -74,17 +76,10 @@ fn a_message_goes_to_the_others_and_to_no_file() {
     assert_eq!(model.new_messages().count, 0, "our own are not new");
 
     let channel = model.own_channel().unwrap();
-    let last = fennel
-        .model()
-        .chat
-        .lines(channel)
-        .next_back()
-        .unwrap()
-        .number;
-    fennel.send(Intent::Read {
-        channel,
-        number: last,
-    });
+    let chat = &fennel.model().chat;
+    let last = chat.lines(channel).next_back().unwrap().number;
+    let seen = chat.seen(channel, last).unwrap();
+    fennel.send(Intent::Read { channel, seen });
     fennel.wait("read", |model| model.new_messages().count == 0);
     rook.close();
     fennel.close();
@@ -164,6 +159,7 @@ fn an_answer_reaches_one_person() {
     let say = |to: Person, number, words: &str| Intent::Say {
         number,
         channel,
+        owner: 0,
         to: Some(to),
         words: Words(words.into()),
     };

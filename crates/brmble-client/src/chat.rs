@@ -75,6 +75,9 @@ impl fmt::Debug for Unsent {
 /// One conversation as it is now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct View {
+    /// The server keeps this conversation, and we may read it. Without that there are only messages of ours here that
+    /// did not arrive.
+    pub has_room: bool,
     /// The oldest first. Only of the conversation that is open, see [`Chat::open`].
     pub lines: Vec<Line>,
     pub unread: Unread,
@@ -674,6 +677,7 @@ impl Worker {
         }
         let is_open = self.open.as_ref() == Some(conversation);
         Some(View {
+            has_room: is_there,
             lines: if is_open {
                 self.core.lines(conversation)
             } else {

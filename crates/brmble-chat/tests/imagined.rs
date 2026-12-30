@@ -1076,6 +1076,71 @@ fn a_waiting_message_goes_to_no_other_room() {
     );
 }
 
+/// Mumble gives the number of a channel that is gone to the next new one, and that has a room of its own.
+#[test]
+fn a_number_that_comes_back_does_not_bring_its_old_room() {
+    let mut chat = Chat::new("us".into());
+    let mut now = Duration::from_secs(10);
+    // What it asks for, with an answer to the first two kinds. The room of channel 2 is this one.
+    let ask = |chat: &mut Chat, now, room: &str| {
+        let mut asked = Vec::new();
+        while let Some((ticket, request)) = chat.next(now) {
+            let answer = match &request {
+                Request::Token { .. } => json!({ "matrix": {
+                    "homeserverUrl": "https://a.test", "accessToken": "t", "userId": US,
+                    "roomMap": { "1": "!one:a.test", "2": room },
+                } }),
+                Request::Access { channels } => {
+                    let rights = channels.iter();
+                    let rights: BTreeMap<_, _> = rights
+                        .map(|channel| (channel.to_string(), json!({ "canRead": true })))
+                        .collect();
+                    json!({ "channels": rights })
+                }
+                _ => {
+                    asked.push(request);
+                    continue;
+                }
+            };
+            chat.on_answer(now, ticket, 200, answer.to_string().as_bytes());
+        }
+        asked
+    };
+    let two = || Conversation::Channel(2);
+    let is_for = |room: &str, asked: &[Request]| {
+        asked.iter().any(|request| match request {
+            Request::Send { room: it, .. } => it == room,
+            Request::Sync { rooms, .. } => rooms.iter().any(|it| it == room),
+            _ => false,
+        })
+    };
+    chat.set_channels(BTreeSet::from([1, 2]));
+    let asked = ask(&mut chat, now, "!old:a.test");
+    assert!(is_for("!old:a.test", &asked));
+    chat.send(now, two(), "for the old one", Transaction::new([1; 16]))
+        .unwrap();
+
+    chat.set_channels(BTreeSet::from([1]));
+    assert_eq!(
+        chat.outgoing()[0].sending,
+        Sending::Failed(NotSent::Moved),
+        "it is over"
+    );
+    chat.set_channels(BTreeSet::from([1, 2]));
+    // The server can still name the old room, and nobody asked it yet.
+    let asked = ask(&mut chat, now, "!old:a.test");
+    assert!(!is_for("!old:a.test", &asked), "{asked:?}");
+    let sent = chat.send(now, two(), "too early", Transaction::new([2; 16]));
+    assert_eq!(sent, Err(NotSent::NoRoom));
+
+    now += Duration::from_secs(60);
+    ask(&mut chat, now, "!new:a.test");
+    chat.send(now, two(), "for the new one", Transaction::new([3; 16]))
+        .unwrap();
+    let asked = ask(&mut chat, now, "!new:a.test");
+    assert!(is_for("!new:a.test", &asked) && !is_for("!old:a.test", &asked));
+}
+
 /// Others can write anything into an event, also the transaction of somebody else.
 #[test]
 fn only_our_own_message_ends_the_wait() {

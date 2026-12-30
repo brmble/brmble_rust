@@ -33,6 +33,7 @@ fn view((first, last): (i32, i32), new: Option<i32>, has_older: bool) -> service
         reply_to: None,
     };
     service::View {
+        has_room: true,
         lines: (first..=last).map(line).collect(),
         newest: Some(format!("${last}")),
         unread: service::Unread {
@@ -81,10 +82,10 @@ impl<'a> Kept<'a> {
         let mut all = Vec::new();
         for _ in 0..4 {
             for intent in self.bench.intents() {
-                match intent {
-                    Intent::Read { channel, number } => {
-                        let seen = self.chat().read(channel, number);
-                        if channel == HERE && seen == Some(format!("${}", self.here.1)) {
+                match &intent {
+                    Intent::Read { channel, seen } => {
+                        let seen = self.chat().read(*channel, seen.clone());
+                        if *channel == HERE && seen == Some(format!("${}", self.here.1)) {
                             self.new = None;
                         }
                     }
@@ -355,6 +356,7 @@ fn a_message_says_when_it_was_and_what_became_of_it(cx: &mut TestAppContext) {
     now.lines[2].is_ours = true;
     let failed = [NotSent::Refused, NotSent::TooLong, NotSent::TooLate];
     for (number, error) in (1..).zip(failed) {
+        kept.chat().give(HERE, Number(number));
         now.unsent.push(service::Unsent {
             number: Number(number),
             text: format!("words {number}"),
@@ -383,6 +385,27 @@ fn a_message_says_when_it_was_and_what_became_of_it(cx: &mut TestAppContext) {
     assert_eq!((buttons("Send again"), buttons("Change")), (2, 3));
 }
 
+/// All that is loaded is ours, and what is new stands above it.
+#[gpui::test]
+fn older_new_messages_can_be_reached(cx: &mut TestAppContext) {
+    let mut kept = Kept::new(cx);
+    let mut now = view((1, 3), Some(1), true);
+    for line in &mut now.lines {
+        line.is_ours = true;
+    }
+    now.unread.first = None;
+    kept.chat().set_history(HERE, Some(&now));
+    kept.bench.publish();
+    kept.bench.wait(LOOK);
+    kept.bench.click("show-chat");
+    kept.bench.wait(LOOK);
+    kept.bench.publish();
+    kept.bench.wait(LOOK);
+    let asked = kept.bench.intents();
+    assert!(asked.contains(&Intent::Older(HERE)), "{asked:?}");
+    assert_eq!(kept.shown().last().unwrap(), "3");
+}
+
 /// A private message and one in the channel come in at the same time, while a message of ours is on its way.
 #[gpui::test]
 fn nothing_is_read_that_came_in_above_our_own_message(cx: &mut TestAppContext) {
@@ -390,6 +413,7 @@ fn nothing_is_read_that_came_in_above_our_own_message(cx: &mut TestAppContext) {
     kept.bench.click("show-chat");
     kept.goes_on();
     let mut now = view((1, 3), None, false);
+    kept.chat().give(HERE, Number(1));
     now.unsent.push(service::Unsent {
         number: Number(1),
         text: "ours".into(),
@@ -416,8 +440,9 @@ fn nothing_is_read_that_came_in_above_our_own_message(cx: &mut TestAppContext) {
         .intents()
         .into_iter()
         .find_map(|intent| match intent {
-            Intent::Read { number, .. } => Some(number),
+            Intent::Read { seen, .. } => Some(seen),
             _ => None,
         });
-    assert!(read.is_some_and(|read| read != last), "{read:?}");
+    let read = read.unwrap();
+    assert!(read.local != Some(last), "{read:?}");
 }

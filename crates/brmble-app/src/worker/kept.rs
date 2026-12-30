@@ -8,12 +8,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brmble_client::chat::{
-    Api, Certificate, Chat, ChatConfig, Conversation, End, News, State as Service, Stop, Stored,
+    Api, Certificate, Chat, ChatConfig, Conversation, End, News, Number, State as Service, Stop,
+    Stored,
 };
 use brmble_client::{Fingerprint, Identity, ROOT_CHANNEL, TextTarget};
 
 use super::{Call, State, set};
-use crate::chat::Keeper;
+use crate::chat::{Keeper, Seen};
 use crate::files::Job;
 use crate::model::{Model, Stage};
 use crate::notice::{ChatTrouble, Notice};
@@ -128,13 +129,26 @@ impl State {
     }
 
     /// Whether the chat of the server takes this message. Then it comes back with the history.
-    pub(super) fn say_to_server(&self, channel: u32, words: &str) -> bool {
-        let chat = self.kept_chat();
-        let chat = chat.filter(|_| self.model.chat.is_kept(channel));
-        if let Some(chat) = chat {
-            chat.send(Conversation::Channel(channel), words.to_owned());
+    pub(super) fn say_to_server(&mut self, channel: u32, words: &str) -> bool {
+        if !self.model.chat.is_kept(channel) {
+            return false;
         }
-        chat.is_some()
+        // The chat may not take the number for the channel that had it before.
+        self.tell_places();
+        let Some(chat) = self.kept_chat() else {
+            return false;
+        };
+        let number = chat.send(Conversation::Channel(channel), words.to_owned());
+        Arc::make_mut(&mut self.model.chat).give(channel, number);
+        true
+    }
+
+    fn tell_places(&mut self) {
+        if self.model.stage == Stage::Online
+            && let Some(call) = &mut self.call
+        {
+            tell_places(&mut call.kept, &self.model, self.looked);
+        }
     }
 
     /// Whether the message with this number was one for the chat of the server.
@@ -142,6 +156,9 @@ impl State {
         let Some(unsent) = self.model.chat.unsent(number) else {
             return false;
         };
+        if !self.model.chat.is_for(unsent.channel, unsent.number) {
+            return true;
+        }
         let is_kept = self.model.chat.is_kept(unsent.channel);
         if let Some(chat) = self.kept_chat() {
             if is_kept {
@@ -151,7 +168,8 @@ impl State {
             chat.take_back(unsent.number);
         }
         // This server has no chat for us, as it turned out. So it goes the way of all Mumble texts.
-        self.say(unsent.channel, None, unsent.text);
+        let owner = self.model.chat.owner(unsent.channel);
+        self.say(unsent.channel, owner, None, unsent.text);
         true
     }
 
@@ -163,8 +181,8 @@ impl State {
         unsent.is_some()
     }
 
-    pub(super) fn read(&mut self, channel: u32, number: u64) {
-        let seen = Arc::make_mut(&mut self.model.chat).read(channel, number);
+    pub(super) fn read(&mut self, channel: u32, seen: Seen) {
+        let seen = Arc::make_mut(&mut self.model.chat).read(channel, seen);
         if let (Some(id), Some(chat)) = (seen, self.kept_chat()) {
             chat.read(Conversation::Channel(channel), id);
         }
@@ -299,10 +317,7 @@ impl State {
 
     /// Tells the chat where we are, and takes in what it says.
     pub(super) fn follow_chat(&mut self, now: Instant) {
-        let Some(call) = &mut self.call else { return };
-        if self.model.stage == Stage::Online {
-            tell_places(&mut call.kept, &self.model, self.looked);
-        }
+        self.tell_places();
         self.hear_chat(now);
         let Some(call) = &mut self.call else { return };
         let notice = call.kept.trouble(now).map(Notice::Chat);
@@ -343,8 +358,9 @@ impl State {
             Some(Certificate::Other(certificate)) => kept.other = Some(certificate),
             None => {}
         }
-        copy(call, news.stored, |channel| {
-            online && self.model.channels.contains_key(&channel)
+        copy(call, news.stored, |channel, number| {
+            let is_there = self.model.channels.contains_key(&channel);
+            online && is_there && self.model.chat.is_for(channel, number)
         });
         let kept = &mut call.kept;
         match news.end {
@@ -430,14 +446,16 @@ fn tell_places(kept: &mut Kept, model: &Model, looked: Option<u32>) {
 
 /// People with a plain Mumble get their message only now. If the server did not know us, it would take this for a new
 /// one, and then everybody else would have it twice.
-fn copy(call: &Call, stored: Vec<Stored>, is_here: impl Fn(u32) -> bool) {
+fn copy(call: &Call, stored: Vec<Stored>, is_here: impl Fn(u32, Number) -> bool) {
     for Stored {
-        conversation, text, ..
+        number,
+        conversation,
+        text,
     } in stored
     {
         if let Conversation::Channel(channel) = conversation
             && call.kept.is_live
-            && is_here(channel)
+            && is_here(channel, number)
         {
             call.voice.send_text(TextTarget::Channel(channel), text);
         }

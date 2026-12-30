@@ -19,7 +19,7 @@ use super::pages::other_button;
 use super::part::{Part, button, part};
 use super::scroll::position;
 use super::{Page, View};
-use crate::chat::{self, Line, New, Past, Person, What};
+use crate::chat::{self, Line, New, Past, Person, Seen, What};
 use crate::link::{Intent, Words};
 use crate::words;
 use brmble_client::UserHash;
@@ -85,7 +85,7 @@ pub(super) struct ChatView {
     /// What is new comes to the top once it is there, so that nobody misses the first of it.
     goes_to_new: bool,
     /// The last thing that we said about what is read. The worker needs a moment to hear it.
-    reading: Option<(u64, Instant)>,
+    reading: Option<(Seen, Instant)>,
     /// When we asked for older ones.
     asked: Option<Instant>,
     /// How many messages we wrote.
@@ -336,8 +336,7 @@ impl View {
             return;
         }
         let Some(first) = model.first_new(channel) else {
-            // The number is here before the messages.
-            self.chat.is_coming = true;
+            // The new ones are older than all that is here. Whoever goes up gets there.
             return;
         };
         // Older ones that are new too can come later.
@@ -350,16 +349,17 @@ impl View {
     /// Everything up to this line was on the screen.
     fn tell_read(&mut self, channel: u32, seen: Option<u64>, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let Some(number) = seen.filter(|number| self.model.chat.is_new_until(channel, *number))
-        else {
+        let chat = &self.model.chat;
+        let seen = seen.filter(|number| chat.is_new_until(channel, *number));
+        let Some(seen) = seen.and_then(|number| chat.seen(channel, number)) else {
             return;
         };
-        let is_told = |(told, at): (u64, Instant)| {
-            told == number && now.saturating_duration_since(at) < AGAIN
+        let is_told = |(told, at): &(Seen, Instant)| {
+            *told == seen && now.saturating_duration_since(*at) < AGAIN
         };
-        if !self.chat.reading.is_some_and(is_told) {
-            self.chat.reading = Some((number, now));
-            self.send(Intent::Read { channel, number }, cx);
+        if !self.chat.reading.as_ref().is_some_and(is_told) {
+            self.chat.reading = Some((seen.clone(), now));
+            self.send(Intent::Read { channel, seen }, cx);
         }
     }
 
@@ -735,7 +735,7 @@ impl View {
         let Some(channel) = self.chat.channel.filter(|_| !words.is_empty()) else {
             return;
         };
-        let to = self.chat.person.clone();
+        let (to, owner) = (self.chat.person.clone(), self.chat.owner);
         // It says above the field that he is gone, and the text stays.
         if to.as_ref().is_some_and(|person| !self.is_here(person)) {
             return;
@@ -754,6 +754,7 @@ impl View {
             Intent::Say {
                 number,
                 channel,
+                owner,
                 to,
                 words,
             },

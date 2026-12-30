@@ -41,6 +41,8 @@ pub struct Chat {
     replaced: u64,
     keeper: Keeper,
     histories: BTreeMap<u32, History>,
+    /// The [owner](Self::owner) of the channel for which each message to the chat of the server was written.
+    given: BTreeMap<Number, u64>,
 }
 
 /// Who keeps what is written in the channels.
@@ -70,6 +72,16 @@ pub enum Past {
     Start,
 }
 
+/// What was on the screen, from the top of a chat to one of its lines. The window says it as it was there: by the time
+/// that the worker hears it, other lines can stand above that one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    /// The last one that the server keeps.
+    pub id: Option<String>,
+    /// The newest one that is only here.
+    pub local: Option<u64>,
+}
+
 /// How many messages of others the user did not see.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct New {
@@ -81,6 +93,8 @@ pub struct New {
 /// The messages of one channel that the server has.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct History {
+    /// Without a room it only has messages of ours that did not arrive, and nobody keeps what is written there.
+    has_room: bool,
     /// Only of the channel that the user looks at.
     lines: Vec<Arc<Line>>,
     /// Ours that are not among them yet.
@@ -249,7 +263,9 @@ impl Sending {
     pub fn can_go_again(self) -> bool {
         let never = matches!(
             self,
-            Self::Failed(TextError::TooLong) | Self::NotTaken(NotSent::TooLong | NotSent::Moved)
+            // The number of a channel that is gone can belong to another one by now.
+            Self::Failed(TextError::TooLong | TextError::UnknownChannel)
+                | Self::NotTaken(NotSent::TooLong | NotSent::Moved)
         );
         self.has_failed() && !never
     }
@@ -399,9 +415,7 @@ impl Chat {
             && is_by_user
             && self.keeper != Keeper::Nobody
             && channel != ROOT_CHANNEL;
-        if comes_again
-            && self.keeper == (Keeper::Server { works: true })
-            && self.histories.contains_key(&channel)
+        if comes_again && self.keeper == (Keeper::Server { works: true }) && self.has_room(channel)
         {
             return;
         }
@@ -470,6 +484,17 @@ impl Chat {
         );
     }
 
+    /// We wrote this for a channel, and it did not leave.
+    pub fn fail(&mut self, shown_in: u32, text: String, error: TextError) {
+        let what = What::Ours {
+            to: None,
+            text,
+            by: By::Nobody,
+            state: Sending::Failed(error),
+        };
+        self.add(shown_in, what);
+    }
+
     pub fn answer(&mut self, wanted: TextId, state: Sending) {
         let same = |local: &&mut Local| matches!(&local.line.what, What::Ours { by, .. } if *by == By::Mumble(wanted));
         if let Some(local) = self.lines.iter_mut().rev().find(same)
@@ -497,6 +522,17 @@ impl Chat {
         Some(back)
     }
 
+    /// The chat of the server has a message for this channel now.
+    pub fn give(&mut self, channel: u32, number: Number) {
+        let owner = self.owner(channel);
+        self.given.insert(number, owner);
+    }
+
+    /// Whether this number still belongs to the channel for which the message was written.
+    pub fn is_for(&self, channel: u32, number: Number) -> bool {
+        self.given.get(&number) == Some(&self.owner(channel))
+    }
+
     /// The message with this number, if the chat of the server has to be asked about it.
     pub fn unsent(&self, number: u64) -> Option<Unsent> {
         let histories = self.histories.values();
@@ -516,22 +552,32 @@ impl Chat {
         }
     }
 
-    /// The user saw everything in this channel up to this line. It never goes back. The answer is the last of those
-    /// lines that the server keeps: it has to hear of it, and counts again after that.
-    pub fn read(&mut self, channel: u32, number: u64) -> Option<String> {
-        let lines: Vec<_> = self.lines(channel).cloned().collect();
-        let end = match lines.iter().position(|line| line.number == number) {
-            Some(place) => place + 1,
-            None if number >= self.last => lines.len(),
-            None => return None,
-        };
-        let seen = &lines[..end];
+    /// What somebody saw who saw this line, and with it all above it.
+    pub fn seen(&self, channel: u32, number: u64) -> Option<Seen> {
+        let lines = self.lines(channel);
+        let lines = lines.as_slice();
+        let end = lines.iter().position(|line| line.number == number)?;
+        let seen = &lines[..=end];
         let local = seen.iter().filter(|line| line.id.is_none());
-        if let Some(number) = local.map(|line| line.number).max() {
+        Some(Seen {
+            id: seen.iter().rev().find_map(|line| line.id.clone()),
+            local: local.map(|line| line.number).max(),
+        })
+    }
+
+    /// The user saw this. It never goes back. The answer is for the server, which counts again after that.
+    pub fn read(&mut self, channel: u32, seen: Seen) -> Option<String> {
+        if let Some(number) = seen.local {
             let read = self.read.entry(channel).or_default();
             *read = number.max(*read);
         }
-        seen.iter().rev().find_map(|line| line.id.clone())
+        // It can be about another chat, which ended before this got here.
+        let history = self.histories.get(&channel)?;
+        let is_there = |id: &String| {
+            let mut lines = history.lines.iter();
+            history.newest.as_ref() == Some(id) || lines.any(|line| line.id.as_ref() == Some(id))
+        };
+        seen.id.filter(is_there)
     }
 
     fn locals(&self, channel: u32) -> impl DoubleEndedIterator<Item = &Local> {
@@ -545,11 +591,8 @@ impl Chat {
         let history = self.histories.get(&channel);
         let kept = history.map_or(&[][..], |history| &history.lines);
         let mut locals: Vec<_> = self.locals(channel).map(|local| (0, local)).collect();
-        if !kept.is_empty() && !locals.is_empty() {
-            let ids = kept.iter().enumerate();
-            let places: HashMap<_, _> = ids
-                .filter_map(|(place, line)| Some((line.id.as_deref()?, place)))
-                .collect();
+        if let Some(history) = history.filter(|_| !kept.is_empty() && !locals.is_empty()) {
+            let places = history.places();
             for (place, local) in &mut locals {
                 *place = match &local.after {
                     After::Unknown => kept.len(),
@@ -678,15 +721,20 @@ impl Chat {
         self.keeper = keeper;
     }
 
-    /// The server gave us another account. Nothing that the one before saw or wrote there stays.
+    /// The server gave us another account. Nothing that the one before saw or wrote there stays. What came over Mumble
+    /// does, and so do drafts: they belong to the connection of voice and to whoever sits at this PC, and those are the
+    /// same as before.
     pub fn forget_history(&mut self) {
         self.histories.clear();
+        self.given.clear();
         self.keeper = Keeper::Nobody;
     }
 
     /// The chat of the server is gone. What the user wrote and did not arrive there stays with him.
     pub fn lose_history(&mut self) {
         self.keeper = Keeper::Nobody;
+        // The next chat counts from the start.
+        self.given.clear();
         for (channel, history) in std::mem::take(&mut self.histories) {
             for line in history.unsent {
                 if let What::Ours {
@@ -720,8 +768,13 @@ impl Chat {
         match self.keeper {
             Keeper::Nobody => false,
             _ if channel == ROOT_CHANNEL => false,
-            Keeper::Server { works } => !works || self.histories.contains_key(&channel),
+            Keeper::Server { works } => !works || self.has_room(channel),
         }
+    }
+
+    fn has_room(&self, channel: u32) -> bool {
+        let history = self.histories.get(&channel);
+        history.is_some_and(|history| history.has_room)
     }
 
     pub fn past(&self, channel: u32) -> Past {
@@ -754,6 +807,7 @@ impl Chat {
             .filter_map(|line| Some((line.id.as_deref()?, line)))
             .collect();
         let mut history = History {
+            has_room: view.has_room,
             newest: view.newest.clone(),
             new: New {
                 count: view.unread.count,
@@ -790,6 +844,12 @@ impl Chat {
             let mut before = old.unsent.iter();
             let before = before.find(|line| line.sender() == Some(unsent.number));
             let number = before.map_or(self.last + 1, |line| line.number);
+            // The server can have it all the same, and then it is in the other channel.
+            let state = match unsent.sending {
+                service::Sending::Stored => Sending::Sent,
+                _ if !self.is_for(channel, unsent.number) => Sending::NotTaken(NotSent::Moved),
+                sending => sending.into(),
+            };
             self.last = self.last.max(number);
             let line = Line {
                 number,
@@ -801,7 +861,7 @@ impl Chat {
                     to: None,
                     text: unsent.text.clone(),
                     by: By::Server(unsent.number),
-                    state: unsent.sending.into(),
+                    state,
                 },
             };
             let same = before.filter(|before| ***before == line).cloned();
@@ -813,39 +873,67 @@ impl Chat {
             let found = found.or_else(|| history.lines.iter().find(|line| line.is_theirs()));
             history.first_new = found.map(|line| line.number);
         }
-        self.settle(channel, &history, &arrived);
+        let arrived = arrived.into_iter();
+        let arrived = arrived.map(|place| (place, view.lines[place].name.is_some()));
+        self.settle(channel, &history, arrived);
         self.histories.insert(channel, history);
     }
 
-    /// Finds the place of lines that were here before the history, and drops those that it has as well.
-    fn settle(&mut self, channel: u32, history: &History, arrived: &[usize]) {
+    /// Finds the place of lines that were here before the history, and drops those that it has as well. `arrived` are
+    /// the places of what is new in it, and whether we know who wrote that.
+    fn settle(
+        &mut self,
+        channel: u32,
+        history: &History,
+        arrived: impl Iterator<Item = (usize, bool)>,
+    ) {
+        let is_waiting = |local: &Local| local.line.channel == channel && local.is_stand_in;
+        if self.lines.iter().any(is_waiting) {
+            let places = history.places();
+            for (place, knows_author) in arrived {
+                let What::Theirs { name, text, .. } = &history.lines[place].what else {
+                    continue;
+                };
+                // People say the same thing often. So it has to be the same person, and what stands above the place of
+                // the line that is here was written before it.
+                let is_it = |other: &What| match other {
+                    What::Theirs {
+                        name: by,
+                        text: other,
+                        ..
+                    } => is_same(text, other) && (!knows_author || name == by),
+                    _ => false,
+                };
+                let same = |local: &Local| {
+                    let is_later = match &local.after {
+                        After::Line(id) => places.get(id.as_str()).is_none_or(|it| *it < place),
+                        After::Unknown | After::Start => true,
+                    };
+                    is_waiting(local) && is_later && is_it(&local.line.what)
+                };
+                if let Some(local) = self.lines.iter().position(same) {
+                    self.lines.remove(local);
+                }
+            }
+            self.count_bytes();
+        }
         let end = history.end();
         for local in &mut self.lines {
             if local.line.channel == channel && local.after == After::Unknown {
                 local.after.clone_from(&end);
             }
         }
-        let is_waiting = |local: &Local| local.line.channel == channel && local.is_stand_in;
-        if !self.lines.iter().any(is_waiting) {
-            return;
-        }
-        for place in arrived {
-            let What::Theirs { text, .. } = &history.lines[*place].what else {
-                continue;
-            };
-            let same = |local: &Local| {
-                is_waiting(local)
-                    && matches!(&local.line.what, What::Theirs { text: other, .. } if is_same(text, other))
-            };
-            if let Some(local) = self.lines.iter().position(same) {
-                self.lines.remove(local);
-            }
-        }
-        self.count_bytes();
     }
 }
 
 impl History {
+    /// By the id of a line.
+    fn places(&self) -> HashMap<&str, usize> {
+        let lines = self.lines.iter().enumerate();
+        let places = lines.filter_map(|(place, line)| Some((line.id.as_deref()?, place)));
+        places.collect()
+    }
+
     /// Where a line belongs that comes now.
     fn end(&self) -> After {
         match &self.newest {
@@ -994,6 +1082,14 @@ mod tests {
         chat.lines(channel).map(kind).collect()
     }
 
+    /// Everything up to this line was on the screen, or all that is there.
+    fn read(chat: &mut Chat, channel: u32, number: u64) -> Option<String> {
+        let is_there = chat.lines(channel).any(|line| line.number == number);
+        let last = chat.lines(channel).next_back().unwrap().number;
+        let seen = chat.seen(channel, if is_there { number } else { last });
+        chat.read(channel, seen.unwrap())
+    }
+
     fn new(chat: &Chat, channel: u32) -> usize {
         chat.new_in(channel).count
     }
@@ -1011,12 +1107,12 @@ mod tests {
         assert_eq!(new(&chat, 2), 0);
 
         let first = chat.lines(1).next().unwrap().number;
-        chat.read(1, first);
+        read(&mut chat, 1, first);
         assert_eq!(new(&chat, 1), 1);
-        chat.read(1, u64::MAX);
+        read(&mut chat, 1, u64::MAX);
         assert_eq!(new(&chat, 1), 0);
         // An answer that comes late, or a number that does not exist yet, hides nothing.
-        chat.read(1, first);
+        read(&mut chat, 1, first);
         assert_eq!(new(&chat, 1), 0);
         hello(&mut chat, 1);
         assert_eq!(new(&chat, 1), 1);
@@ -1032,7 +1128,7 @@ mod tests {
         // This one was on its way while we moved.
         hello(&mut chat, 1);
         assert_eq!((new(&chat, 1), new(&chat, 2)), (2, 1));
-        chat.read(2, u64::MAX);
+        read(&mut chat, 2, u64::MAX);
         assert_eq!((new(&chat, 1), new(&chat, 2)), (2, 0));
     }
 
@@ -1173,7 +1269,7 @@ mod tests {
         let mut chat = Chat::default();
         hello(&mut chat, 1);
         hello(&mut chat, 2);
-        chat.read(1, 1);
+        read(&mut chat, 1, 1);
         chat.retain(|channel| channel == 2);
         assert_eq!((kinds(&chat, 1), kinds(&chat, 2)), ("".into(), "t".into()));
         assert_eq!((chat.bytes, chat.read.get(&1)), (11, None));
@@ -1220,7 +1316,7 @@ mod tests {
             id: id.into(),
             at: 0,
             user: None,
-            name: Some("Juno".into()),
+            name: Some("Fennel".into()),
             is_ours: id.is_uppercase(),
             text: Some(id.into()),
             is_cut: false,
@@ -1229,6 +1325,7 @@ mod tests {
         };
         let new = first_new.map_or(0, |first| ids.len() - ids.find(first).unwrap());
         service::View {
+            has_room: true,
             lines: ids.chars().map(line).collect(),
             newest: ids.chars().next_back().map(String::from),
             unread: service::Unread {
@@ -1332,13 +1429,13 @@ mod tests {
         assert!(chat.is_new_until(1, numbers[1]));
 
         // The server says when it is read, and the private one is read at once.
-        assert_eq!(chat.read(1, numbers[2]), Some("c".into()));
+        assert_eq!(read(&mut chat, 1, numbers[2]), Some("c".into()));
         assert_eq!(new(&chat, 1), 3);
         chat.set_history(1, Some(&view("abc", None)));
         assert_eq!((new(&chat, 1), chat.first_new(1)), (1, Some(numbers[3])));
-        assert_eq!(chat.read(1, numbers[3]), Some("c".into()));
+        assert_eq!(read(&mut chat, 1, numbers[3]), Some("c".into()));
         assert_eq!((new(&chat, 1), chat.first_new(1)), (0, None));
-        assert_eq!(chat.read(1, 999_999 + chat.last), Some("c".into()));
+        assert_eq!(read(&mut chat, 1, u64::MAX), Some("c".into()));
     }
 
     /// The position is so far back that nobody found it.
@@ -1394,6 +1491,93 @@ mod tests {
         assert!(!chat.is_kept(0) && chat.is_kept(1) && !chat.is_kept(3));
     }
 
+    /// The line that is here belongs after "d", so only what comes after that can be the same one.
+    #[test]
+    fn somebody_else_or_an_older_line_with_the_same_words_is_another_one() {
+        let mut chat = kept();
+        chat.set_history(1, Some(&view("cd", None)));
+        chat.set_keeper(FAILS);
+        for (name, text) in [("Fennel", "x"), ("Juno", "y"), ("Juno", "z")] {
+            chat.receive(from(name, TextPlace::Channel(1), text));
+        }
+        chat.set_keeper(WORKS);
+        let mut now = view("abcdefg", None);
+        now.lines[0].text = Some("x".into());
+        now.lines[4].text = Some("y".into());
+        chat.set_history(1, Some(&now));
+        assert_eq!(texts(&chat, 1), "xbcdxyzyfg");
+        // Now they are there, and of one of them nobody knows who wrote it.
+        now = view("abcdefghi", None);
+        now.lines[7].text = Some("x".into());
+        now.lines[8].text = Some("z".into());
+        now.lines[8].name = None;
+        chat.set_history(1, Some(&now));
+        assert_eq!(texts(&chat, 1), "abcdyefgxz");
+    }
+
+    /// Something that waits for a room does not make one.
+    #[test]
+    fn without_a_room_nobody_keeps_what_is_written() {
+        let mut chat = kept();
+        chat.give(1, Number(1));
+        let failed = service::Sending::Failed(NotSent::NoRoom);
+        let waits = service::View {
+            unsent: vec![unsent(1, failed)],
+            ..service::View::default()
+        };
+        chat.set_history(1, Some(&waits));
+        assert_eq!((chat.is_kept(1), chat.past(1)), (false, Past::Nobody));
+        hears(&mut chat, TextPlace::Channel(1), "a");
+        assert_eq!(texts(&chat, 1), "a1");
+    }
+
+    /// The server can still have it, or say that it has it now.
+    #[test]
+    fn a_message_belongs_to_the_channel_for_which_it_was_written() {
+        let mut chat = kept();
+        chat.give(1, Number(1));
+        let mut some = view("ab", None);
+        some.unsent.push(unsent(1, service::Sending::Waits));
+        chat.set_history(1, Some(&some));
+        assert!(chat.is_for(1, Number(1)));
+        chat.replace(&BTreeSet::from([1]));
+        assert!(!chat.is_for(1, Number(1)));
+        chat.set_history(1, Some(&some));
+        let state = |chat: &Chat| match chat.lines(1).next_back().unwrap().what {
+            What::Ours { state, .. } => state,
+            _ => panic!("not ours"),
+        };
+        let moved = Sending::NotTaken(NotSent::Moved);
+        assert_eq!(state(&chat), moved);
+        chat.lose_history();
+        assert_eq!(
+            state(&chat),
+            moved,
+            "it does not go to the new one after that either"
+        );
+        // Another chat counts from the start.
+        assert!(!chat.is_for(1, Number(1)));
+    }
+
+    /// The window saw a private message with nothing above it. By the time that the worker hears of that, there is a history.
+    #[test]
+    fn what_came_in_above_a_line_meanwhile_is_not_read() {
+        let mut chat = kept();
+        hears(&mut chat, TextPlace::Private, "1");
+        let number = chat.lines(1).next_back().unwrap().number;
+        let seen = chat.seen(1, number).unwrap();
+        chat.set_history(1, Some(&view("abc", Some('a'))));
+        assert_eq!((texts(&chat, 1), new(&chat, 1)), ("abc1".into(), 4));
+        assert_eq!(chat.read(1, seen), None);
+        assert_eq!(new(&chat, 1), 3, "only the private one");
+        // Something of a chat that is over.
+        let strange = Seen {
+            id: Some("other".into()),
+            local: None,
+        };
+        assert_eq!(chat.read(1, strange), None);
+    }
+
     #[test]
     fn nothing_is_missing_in_a_channel_with_a_history() {
         let mut chat = kept();
@@ -1416,6 +1600,9 @@ mod tests {
     #[test]
     fn what_did_not_arrive_stays_below() {
         let mut chat = kept();
+        for number in [7, 8] {
+            chat.give(1, Number(number));
+        }
         let mut some = view("ab", None);
         some.unsent.push(unsent(7, service::Sending::Waits));
         chat.set_history(1, Some(&some));
@@ -1511,5 +1698,7 @@ mod tests {
             assert!(state.has_failed());
             assert_eq!(state.can_go_again(), again, "{said}");
         }
+        // Its number can belong to another channel by now.
+        assert!(!Sending::Failed(TextError::UnknownChannel).can_go_again());
     }
 }

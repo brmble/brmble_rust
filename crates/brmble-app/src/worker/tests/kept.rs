@@ -7,7 +7,11 @@ use super::chat::{lines, say};
 use super::sound::wait_until;
 use super::*;
 use crate::chat::{Keeper, Past};
+use crate::link::Words;
 use crate::notice::ChatTrouble;
+
+/// Writes for those who have a plain Mumble.
+const BOT: &str = "@bot:fake.test";
 
 /// A server with a chat, and somebody who was there before.
 struct Bench {
@@ -64,9 +68,10 @@ fn new_in(model: &Model, channel: u32) -> usize {
 }
 
 fn read_all(program: &mut Program, channel: u32) {
-    let last = program.model().chat.lines(channel).next_back().cloned();
-    let number = last.unwrap().number;
-    program.send(Intent::Read { channel, number });
+    let chat = &program.model().chat;
+    let last = chat.lines(channel).next_back().unwrap().number;
+    let seen = chat.seen(channel, last).unwrap();
+    program.send(Intent::Read { channel, seen });
 }
 
 /// What the owner asked for: after a restart it is all still there, and nothing of it is on this PC.
@@ -218,10 +223,10 @@ fn a_chat_that_fails_takes_nothing_away() {
     assert_eq!(bench.told("yes"), 0, "the others would have it first");
 
     // The server took it in meanwhile.
-    bench.chat.write(LOBBY, FRIEND, "are you there?");
+    bench.chat.write(LOBBY, BOT, "[Fennel]: are you there?");
     bench.chat.set_fault(None);
     rook.send(Intent::RetryChat);
-    let wanted = ["Friend: before", "Friend: are you there?", "Sent: yes"];
+    let wanted = ["Friend: before", "Fennel: are you there?", "Sent: yes"];
     rook.wait("each one once", |model| {
         lines(model) == wanted && model.chat.lines(LOBBY).all(|line| line.at.is_some())
     });
@@ -255,6 +260,100 @@ fn a_server_without_a_chat_is_a_plain_one() {
             .any(|notice| notice.kind() == "chat"),
         "nothing is wrong with it"
     );
+    program.close();
+}
+
+/// Mumble gives the number of the last channel to the next new one. What was written for the one must not get to the other.
+#[test]
+fn a_text_for_a_channel_that_is_gone_goes_nowhere() {
+    let bench = Bench::new();
+    let mut program = bench.start();
+    let model = program.model();
+    let (me, before) = (model.me, model.chat.owner(TEAM));
+    let say = |owner, number, words: &str| Intent::Say {
+        number,
+        channel: TEAM,
+        owner,
+        to: None,
+        words: Words(words.into()),
+    };
+    // The server takes this one while it takes the channel away.
+    bench
+        .chat
+        .set_fault(Some(Fault::Slow(Duration::from_secs(1))));
+    program.send(say(before, 1, "on its way"));
+    wait_until("it is on its way", || {
+        bench
+            .chat
+            .asked()
+            .iter()
+            .any(|asked| asked.path.contains("/send/"))
+    });
+    bench.server.replace_channel(me, TEAM, "Others");
+    let model = program.wait("another channel", |model| {
+        model
+            .channels
+            .get(&TEAM)
+            .is_some_and(|channel| channel.name == "Others")
+    });
+    bench.chat.set_fault(None);
+    // The user pressed Enter before he saw that.
+    program.send(say(before, 2, "for the team"));
+    let failed = "Failed(UnknownChannel): for the team";
+    program.wait("not sent", |model| lines(model).contains(&failed.into()));
+
+    wait_until("the server has it", || {
+        bench.chat.texts(TEAM).contains(&"on its way".into())
+    });
+    // What is for the new one gets there. Until the server says which room that has, only over Mumble.
+    let owner = model.chat.owner(TEAM);
+    assert_ne!(owner, before);
+    program.send(say(owner, 3, "for the others"));
+    wait_until("the copy", || bench.told("for the others") == 1);
+    for text in ["on its way", "for the team"] {
+        assert_eq!(bench.told(text), 0, "{text}");
+    }
+    assert_eq!(
+        bench.chat.texts(TEAM),
+        ["on its way"],
+        "it is the room of the old one"
+    );
+    program.close();
+}
+
+/// The message waits for the room, and there is none. What comes after it still has to get to the others.
+#[test]
+fn a_channel_without_a_room_stays_plain_mumble() {
+    let bench = Bench::new();
+    bench.chat.set_fault(Some(Fault::Status(502)));
+    let mut program = Program::start(&bench.data, None);
+    program.connect(&place(bench.server.address()), "");
+    join(&mut program);
+    let me = program.model().me;
+    let new = 7;
+    bench.server.replace_channel(me, new, "Workshop");
+    let model = program.wait("the new channel", |model| model.channels.contains_key(&new));
+    let owner = model.chat.owner(new);
+    let say = |number, words: &str| Intent::Say {
+        number,
+        channel: new,
+        owner,
+        to: None,
+        words: Words(words.into()),
+    };
+    program.send(say(1, "one"));
+    program.wait("it waits", |model| {
+        let mut lines = model.chat.lines(new);
+        lines.any(|line| line.is_unsent())
+    });
+    bench.chat.set_fault(None);
+    program.send(Intent::RetryChat);
+    program.wait("the chat", |model| {
+        model.chat.keeper() == (Keeper::Server { works: true }) && model.chat.is_kept(LOBBY)
+    });
+    assert!(!program.model().chat.is_kept(new));
+    program.send(say(2, "two"));
+    wait_until("the others have it", || bench.told("two") == 1);
     program.close();
 }
 

@@ -322,14 +322,34 @@ impl Chat {
     /// does not exist.
     pub fn set_channels(&mut self, channels: BTreeSet<u32>) {
         if channels != self.channels {
-            self.channels = channels;
+            let mut before = mem::replace(&mut self.channels, channels);
             self.channels.remove(&ROOT);
+            before.retain(|channel| !self.channels.contains(channel));
+            self.forget_rooms(&before);
             let channels = &self.channels;
             self.roomless
                 .retain(|channel, _| channels.contains(channel));
             self.look_for_rooms();
             self.ask_access();
         }
+    }
+
+    /// These channels are gone. If one of the numbers comes back, it can be another channel with a room of its own, so
+    /// the server has to say that again.
+    fn forget_rooms(&mut self, gone: &BTreeSet<u32>) {
+        let is_gone =
+            |place: &Place| channel(&place.conversation).is_some_and(|it| gone.contains(&it));
+        let places = self.places.iter().filter(|(_, place)| is_gone(place));
+        let places: Vec<_> = places.map(|(room, _)| room.clone()).collect();
+        for room in places {
+            self.synced.remove(&room);
+            let place = self.places.remove(&room);
+            self.changed.extend(place.map(|place| place.conversation));
+        }
+        if let Some(login) = &mut self.login {
+            login.channels.retain(|channel, _| !gone.contains(channel));
+        }
+        self.keep_from_others();
     }
 
     /// The rights can be others now: the server said so, or the user went to another channel. Until the answer

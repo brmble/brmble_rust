@@ -26,8 +26,8 @@ use brmble_client::storage::{Protector, Secret};
 use brmble_client::talk_key::{Choosing, Key, Keyboard, NotChosen};
 use brmble_client::{
     Channel, ClientConfig, Clock, DenyType, Event, Events, Fingerprint, JoinError, OfflineReason,
-    ROOT_CHANNEL, Route, ServerAddress, TextTarget, Texts, Time, TransmitMode, User, UserHash,
-    VoiceBlocked, VoiceSettings,
+    ROOT_CHANNEL, Route, ServerAddress, TextError, TextTarget, Texts, Time, TransmitMode, User,
+    UserHash, VoiceBlocked, VoiceSettings,
 };
 use futures::channel::mpsc::Receiver;
 
@@ -424,7 +424,19 @@ impl State {
         }
     }
 
-    fn say(&mut self, channel: u32, to: Option<Person>, words: String) {
+    /// `owner` is that of the channel when he wrote it. **If the number belongs to another one now, it goes nowhere.**
+    fn say(&mut self, channel: u32, owner: u64, to: Option<Person>, words: String) {
+        let has_moved = {
+            let is_there = self.model.channels.contains_key(&channel);
+            let same = is_there && self.model.chat.owner(channel) == owner;
+            !same && self.model.stage == Stage::Online
+        };
+        if to.is_none() && has_moved {
+            // It stays with him, where he sees it.
+            let own = self.model.own_channel().unwrap_or(channel);
+            let chat = Arc::make_mut(&mut self.model.chat);
+            return chat.fail(own, words, TextError::UnknownChannel);
+        }
         if to.is_none() && self.say_to_server(channel, &words) {
             return;
         }
@@ -1027,22 +1039,25 @@ impl State {
         match intent {
             Intent::Say {
                 channel,
+                owner,
                 to,
                 words: Words(words),
                 ..
-            } => self.say(channel, to, words),
+            } => self.say(channel, owner, to, words),
             Intent::SayAgain(number) if self.say_to_server_again(number) => {}
             Intent::TakeBack(number) if self.take_back_from_server(number) => {}
             Intent::SayAgain(number) => {
                 let back = Arc::make_mut(&mut self.model.chat).take_back(number);
                 if let Some((channel, to, words)) = back {
-                    self.say(channel, to, words);
+                    // What was here for another channel went away with that.
+                    let owner = self.model.chat.owner(channel);
+                    self.say(channel, owner, to, words);
                 }
             }
             Intent::TakeBack(number) => {
                 Arc::make_mut(&mut self.model.chat).take_back(number);
             }
-            Intent::Read { channel, number } => self.read(channel, number),
+            Intent::Read { channel, seen } => self.read(channel, seen),
             Intent::LookAt(channel) => self.looked = channel,
             Intent::Older(channel) => self.older(channel),
             Intent::RetryChat => self.retry_chat(),

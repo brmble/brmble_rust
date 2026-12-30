@@ -371,7 +371,10 @@ fn conversation() -> Chat {
     });
     chat.say(2, "Which way first?".into(), Some(TextId(2)));
     chat.answer(TextId(2), Sending::Failed(TextError::TooLate));
-    chat.read(2, u64::MAX);
+    let last = chat.lines(2).next_back().map(|line| line.number);
+    if let Some(seen) = last.and_then(|last| chat.seen(2, last)) {
+        chat.read(2, seen);
+    }
     let long = "North, along the river, and wait at the bridge until all of us are there. ";
     let long = long.repeat(3) + "\nThe rest is on https://map.example/north?from=river";
     chat.receive(theirs("Juno", &long));
@@ -418,6 +421,7 @@ fn history() -> Chat {
     for (channel, count, new) in [(1, 30, 12), (2, 24, 3), (3, 4, 0)] {
         let first = (new > 0).then(|| format!("${}", count - new));
         let view = service::View {
+            has_room: true,
             lines: (0..count).map(line).collect(),
             unread: service::Unread {
                 count: new,
@@ -613,8 +617,8 @@ impl World {
             Intent::TakeBack(number) => {
                 Arc::make_mut(&mut model.chat).take_back(number);
             }
-            Intent::Read { channel, number } => {
-                Arc::make_mut(&mut model.chat).read(channel, number);
+            Intent::Read { channel, seen } => {
+                Arc::make_mut(&mut model.chat).read(channel, seen);
             }
             // All that there is of the chat is here from the start.
             Intent::LookAt(_) | Intent::Older(_) | Intent::RetryChat | Intent::TrustChat(_) => {}

@@ -14,7 +14,7 @@ use brmble_client::call::Level;
 use brmble_client::{Fingerprint, UserHash};
 use futures::channel::mpsc as wake;
 
-use crate::chat::Person;
+use crate::chat::{Person, Seen};
 use crate::model::{Login, Model, Strictness};
 use crate::notice::Notice;
 
@@ -56,6 +56,8 @@ pub enum Intent {
         number: u64,
         /// Where it is shown, also if it is for a person.
         channel: u32,
+        /// Whose number that was when he wrote it, see [`Chat::owner`](crate::chat::Chat::owner).
+        owner: u64,
         to: Option<Person>,
         words: Words,
     },
@@ -63,10 +65,10 @@ pub enum Intent {
     SayAgain(u64),
     /// Takes it away.
     TakeBack(u64),
-    /// The user saw the chat of a channel up to this line.
+    /// The user saw this in the chat of a channel.
     Read {
         channel: u32,
-        number: u64,
+        seen: Seen,
     },
     /// The user looks at the chat of this channel, or with `None` at that of the one we are in.
     LookAt(Option<u32>),
