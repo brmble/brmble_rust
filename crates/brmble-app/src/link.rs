@@ -243,7 +243,7 @@ fn put(inbox: &mut Inbox, number: u64, intent: Intent) {
 struct Shared {
     round: Mutex<Round>,
     inbox: Mutex<Inbox>,
-    /// The window is gone. This needs no lock, so it always gets through.
+    /// The window is gone, or goes with the session of Windows. This needs no lock, so it always gets through.
     closed: AtomicBool,
     /// Goes up as long as somebody holds the talk button. 0 means that nobody does. It is a number and
     /// not a time, so that both sides need only their own clock.
@@ -425,6 +425,11 @@ impl Front {
         let _ = self.bell.try_send(());
     }
 
+    /// Something that ends the worker while this side is still there.
+    pub fn ending(&self) -> Ending {
+        Ending(self.shared.clone())
+    }
+
     /// Whether the user writes a message now, see [`CallConfig::writes`](brmble_client::call::CallConfig::writes).
     pub fn writes(&self, writes: bool) {
         self.shared.writes.store(writes, Ordering::Release);
@@ -522,6 +527,16 @@ impl Front {
 impl Drop for Front {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::Release);
+    }
+}
+
+/// Says that the window is gone before it is: at the end of a session, nothing waits for the worker after that.
+/// It rings no bell, so the worker sees it in its next round.
+pub struct Ending(Arc<Shared>);
+
+impl Ending {
+    pub fn end(&self) {
+        self.0.closed.store(true, Ordering::Release);
     }
 }
 

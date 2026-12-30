@@ -241,6 +241,28 @@ fn what_is_new_starts_at_the_top_and_counts_until_it_is_read(cx: &mut TestAppCon
     assert!(!kept.shown().contains(&"new".into()));
 }
 
+/// He answers from far above the end. That brings him to the end, and so it is read.
+#[gpui::test]
+fn whoever_answers_sees_the_end_and_has_read_it(cx: &mut TestAppContext) {
+    let mut kept = Kept::new(cx);
+    kept.here = (1, 80);
+    kept.new = Some(21);
+    kept.goes_on();
+    kept.bench.click("show-chat");
+    kept.goes_on();
+    assert_eq!((kept.new, kept.shown()[0].as_str()), (Some(21), "new"));
+
+    kept.bench.cx.simulate_input("hello");
+    kept.bench.cx.simulate_keystrokes("enter");
+    let asked = kept.goes_on();
+    let is_said = |intent: &Intent| matches!(intent, Intent::Say { .. });
+    assert!(asked.iter().any(is_said), "{asked:?}");
+    assert_eq!(
+        (kept.new, kept.shown().last().unwrap().as_str()),
+        (None, "80")
+    );
+}
+
 /// Its messages come only when somebody looks, a moment after the number.
 #[gpui::test]
 fn another_channel_can_be_read_without_going_there(cx: &mut TestAppContext) {

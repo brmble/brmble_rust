@@ -19,7 +19,7 @@ use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, SignatureScheme};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::coop::unconstrained;
@@ -98,6 +98,8 @@ pub(crate) struct Target {
     pub identity: Identity,
     /// `None` accepts any certificate, for the first connection.
     pub certificate: Option<Fingerprint>,
+    /// So many bytes can be on their way to us at once. `None` leaves it to the system, which takes far more.
+    pub window: Option<u32>,
 }
 
 struct Message {
@@ -310,7 +312,9 @@ pub(crate) async fn secure(target: &Target) -> Result<Secure, NotSecure> {
         .take(MAX_ADDRESSES)
         .collect();
     let broken = |error: io::Error| ConnectionError::Unreachable(error.kind());
-    let stream = connect_tcp(addresses).await.map_err(broken)?;
+    let stream = connect_tcp(addresses, target.window)
+        .await
+        .map_err(broken)?;
     // Voice in the tunnel must not wait for more data.
     stream.set_nodelay(true).map_err(broken)?;
     let local = stream.local_addr().map_err(broken)?.ip();
@@ -353,12 +357,21 @@ pub(crate) async fn secure(target: &Target) -> Result<Secure, NotSecure> {
 
 /// Tries the addresses in the order of the system, each a little after the one before, and takes the
 /// first that answers. A broken IPv6 network then costs 250 ms instead of the whole attempt.
-async fn connect_tcp(addresses: Vec<SocketAddr>) -> io::Result<TcpStream> {
+async fn connect_tcp(addresses: Vec<SocketAddr>, window: Option<u32>) -> io::Result<TcpStream> {
     let mut attempts = JoinSet::new();
     for (index, address) in addresses.into_iter().enumerate() {
         attempts.spawn(async move {
             tokio::time::sleep(NEXT_ADDRESS * index as u32).await;
-            TcpStream::connect(address).await
+            let socket = if address.is_ipv4() {
+                TcpSocket::new_v4()
+            } else {
+                TcpSocket::new_v6()
+            }?;
+            // The other end hears it with the first packet, so before that.
+            if let Some(window) = window {
+                socket.set_recv_buffer_size(window)?;
+            }
+            socket.connect(address).await
         });
     }
     let mut result = Err(ErrorKind::AddrNotAvailable.into());
@@ -570,6 +583,7 @@ mod tests {
                     },
                     identity: Identity::create().unwrap(),
                     certificate: None,
+                    window: None,
                 };
                 let (clock, network) = (Clock::start(), std::thread::current());
                 let gate = Arc::default();

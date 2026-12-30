@@ -55,3 +55,7 @@ cc = "1.2"
 # Arrival times from the kernel, see src/proxy/socket.rs.
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.32", features = ["net", "socket", "uio"] }
+
+# How much a client lets us send at once, see src/window.rs.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }

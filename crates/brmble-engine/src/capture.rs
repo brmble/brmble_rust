@@ -249,6 +249,8 @@ pub struct Faults {
     pub keep_some: bool,
     /// The same for all of them.
     pub keep_all: bool,
+    /// A mute does not end the utterance. So what the filter and the packet have already still leaves.
+    pub keep_at_mute: bool,
     /// The automatic volume hears what the microphone hears, also what may not leave.
     pub volume_hears_all: bool,
     /// After a mute the automatic volume still knows what was in packets that may not have left.
@@ -566,6 +568,10 @@ impl Capture {
     /// is lost.
     pub fn mute(&mut self, send: &mut dyn FnMut(Outgoing<'_>)) {
         self.permission.mute();
+        #[cfg(feature = "faults")]
+        if self.config.faults.keep_at_mute {
+            return;
+        }
         self.stop(0, send);
         self.volume.go_back();
     }

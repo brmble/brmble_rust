@@ -45,6 +45,13 @@ fn item_06_voice_goes_both_ways_without_udp() {
     let (fake, server) = start();
     fake.block_udp(true);
     voice_both_ways(&server, Route::Tunnel, ["anna", "ben"]);
+    // The small window of the chat would hold this voice up on a long way.
+    let windows = fake.windows();
+    assert_eq!(windows.len(), 2);
+    assert!(
+        windows.iter().all(|window| *window > 32 * 1024),
+        "{windows:?}"
+    );
 }
 
 /// `localhost` can be `::1` first, where nobody listens.

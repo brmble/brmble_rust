@@ -4,7 +4,7 @@
 //! nothing to us have their place, because the read position can be at any of them.
 
 use std::collections::{HashMap, VecDeque};
-use std::fmt;
+use std::{fmt, mem};
 
 use crate::answers::{Author, Event, Page, RoomNews, What};
 use crate::text::Plain;
@@ -26,6 +26,7 @@ pub(crate) struct Entry {
     pub author: Author,
     pub at: u64,
     pub what: What,
+    is_ours: bool,
     /// The place in the order just before this one. Only the first of an answer knows it.
     before: Option<String>,
 }
@@ -73,6 +74,8 @@ pub(crate) struct Room {
     known: Option<String>,
     /// It is settled what is from before the first start.
     has_begun: bool,
+    /// There was an answer about it. Only the first one can say what is from before the first start.
+    came: bool,
     /// How many events came while we looked for the position.
     searched: usize,
     /// It was made while we were there. So nothing in it is from before the first start.
@@ -97,6 +100,28 @@ impl Room {
         }
     }
 
+    /// Nothing that somebody wrote stays, only how far it was read. The server can lack that still, and then all that
+    /// is written until we come back would count as read.
+    pub fn empty(&mut self) {
+        self.remember();
+        let old = mem::take(self);
+        *self = Self {
+            ours: old.ours,
+            known: old.known,
+            has_begun: old.has_begun,
+            came: old.came,
+            is_new: old.is_new,
+            refused: old.refused,
+            ..Self::default()
+        };
+    }
+
+    /// The first position is not known yet, and from now on nobody can tell what is from before the first start. So
+    /// nothing is: rather too much that is new than too little.
+    fn lose_start(&mut self) {
+        self.is_new |= self.came && !self.has_begun;
+    }
+
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter()
     }
@@ -118,8 +143,32 @@ impl Room {
         marks.filter_map(|id| self.place(id)).max()
     }
 
+    /// The user saw this, and with it all before it.
+    pub fn read(&mut self, id: &str) {
+        self.seen(id);
+        self.pass_ours();
+    }
+
+    /// Our own messages are not new, up to the first one of somebody else that is. **They say nothing about what is before
+    /// them, wherever we wrote them:** somebody else can have written just then, when nobody looked any more. A device
+    /// where it was read tells the position.
+    fn pass_ours(&mut self) {
+        let start = match self.read_until() {
+            Some(read) => read + 1,
+            None if self.is_whole => 0,
+            // Before what we have there can be something new.
+            None => return,
+        };
+        let messages = self.entries.iter().skip(start);
+        let messages = messages.filter(|entry| matches!(entry.what, What::Message { .. }));
+        let last = messages.take_while(|entry| entry.is_ours).last();
+        if let Some(id) = last.map(|entry| entry.id.clone()) {
+            self.seen(&id);
+        }
+    }
+
     /// The user saw this. An older one than before changes nothing.
-    pub fn seen(&mut self, id: &str) {
+    fn seen(&mut self, id: &str) {
         let Some(place) = self.place(id) else { return };
         if self.read_until().is_none_or(|read| place > read) {
             self.ours = Some(id.to_owned());
@@ -190,10 +239,10 @@ impl Room {
         self.refused = Some(id);
     }
 
-    /// None of these is ours: who writes has read what was there.
     pub fn unread(&self) -> Unread {
         let read = self.read_until();
-        let is_counted = |entry: &&Entry| matches!(entry.what, What::Message { .. });
+        let is_counted =
+            |entry: &&Entry| matches!(entry.what, What::Message { .. }) && !entry.is_ours;
         let mut new = self
             .entries
             .iter()
@@ -280,8 +329,12 @@ impl Room {
                 self.ours = None;
             }
         } else if is_first {
+            // A later history has news in it too.
+            self.lose_start();
             self.begin(self.entries.back().map(|entry| entry.id.clone()));
         }
+        self.came = true;
+        self.pass_ours();
         self.trim(is_open);
     }
 
@@ -315,6 +368,7 @@ impl Room {
             // Between what we have and this there are messages that we do not have. A number that ignores those
             // would be too low, so the search for the position starts anew.
             self.remember();
+            self.lose_start();
             self.entries.clear();
             self.is_whole = false;
             self.searched = 0;
@@ -328,7 +382,6 @@ impl Room {
         // Those before the first one that we have go in front of it.
         let first = events.iter().find_map(|event| self.place(&event.id));
         let mut next = first.unwrap_or(self.entries.len());
-        let mut own = Vec::new();
         for event in events {
             if let Some(place) = self.place(&event.id) {
                 if before.is_some() && place == 0 {
@@ -338,22 +391,15 @@ impl Room {
                 next = place + 1;
                 continue;
             }
-            let entry = self.entry(event, before.take());
-            if is_own(&entry, us) {
-                own.push(entry.id.clone());
-            }
+            let entry = self.entry(event, before.take(), us);
             self.is_whole |= next == 0 && entry.what == What::Start;
             self.entries.insert(next, entry);
             next += 1;
         }
-        // Who writes has read what was there.
-        for id in own {
-            self.seen(&id);
-        }
     }
 
     /// Applies what the event does to others, and what others did to it.
-    fn entry(&mut self, event: Event, before: Option<String>) -> Entry {
+    fn entry(&mut self, event: Event, before: Option<String>, us: &str) -> Entry {
         if let What::Deletion { of } = &event.what
             && let Some(place) = self.place(of)
         {
@@ -365,6 +411,7 @@ impl Room {
             .iter()
             .any(|entry| matches!(&entry.what, What::Deletion { of } if *of == event.id));
         Entry {
+            is_ours: event.author.user.as_deref() == Some(us),
             id: event.id,
             author: event.author,
             at: event.at,
@@ -386,24 +433,19 @@ impl Room {
         // One that gives the same place again would go on without end.
         let before = page.before.filter(|before| before != from);
         let last = page.events.last().map(|event| event.id.clone());
-        let mut own = None;
         for event in page.events.into_iter().rev() {
             if self.has(&event.id) {
                 continue;
             }
-            let entry = self.entry(event, None);
-            if own.is_none() && is_own(&entry, us) {
-                own = Some(entry.id.clone());
-            }
+            let entry = self.entry(event, None, us);
             self.is_whole |= entry.what == What::Start;
             self.entries.push_front(entry);
         }
         self.is_whole |= page.is_start;
         self.begin_at(before);
-        if let Some(own) = own {
-            self.seen(&own);
-        }
+        // Nothing went and no other history came, or `lose_start` was there. So this is just before what came first.
         self.begin(last);
+        self.pass_ours();
     }
 
     pub fn trim(&mut self, is_open: bool) {
@@ -416,6 +458,8 @@ impl Room {
         else {
             return;
         };
+        // A page that comes later is not just before what came first any more.
+        self.lose_start();
         // Only where an answer began it is known how to come back to what goes.
         let edge = (over..self.entries.len()).find(|place| self.entries[*place].before.is_some());
         self.entries.drain(..edge.unwrap_or(over));
@@ -480,10 +524,6 @@ fn text_of(entry: &Entry) -> Option<&Plain> {
         What::Message { text, .. } | What::Edit { text, .. } => Some(text),
         _ => None,
     }
-}
-
-fn is_own(entry: &Entry, us: &str) -> bool {
-    matches!(entry.what, What::Message { .. }) && entry.author.user.as_deref() == Some(us)
 }
 
 #[cfg(test)]

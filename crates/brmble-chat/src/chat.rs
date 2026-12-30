@@ -269,6 +269,8 @@ pub struct Chat {
     closes: bool,
     tickets: u64,
     asked: BTreeMap<Kind, (Ticket, Request)>,
+    /// Good answers that came while the rights are asked. They wait for that.
+    early: Vec<(Request, Vec<u8>)>,
     waits: BTreeMap<Kind, Wait>,
     changed: BTreeSet<Conversation>,
     stored: Vec<Stored>,
@@ -312,6 +314,7 @@ impl Chat {
             closes: false,
             tickets: 0,
             asked: BTreeMap::new(),
+            early: Vec::new(),
             waits: BTreeMap::new(),
             changed: BTreeSet::new(),
             stored: Vec::new(),
@@ -362,16 +365,50 @@ impl Chat {
     /// The rights can be others now: the server said so, or the user went to another channel. Until the answer
     /// nothing new comes in.
     pub fn ask_access(&mut self) {
+        self.check_access();
+        self.stop_reading();
+    }
+
+    /// The rights can be others now, but probably they are not. Nothing new comes in until the answer here either, but
+    /// what is on its way is not asked for a second time: at the start that is the whole history.
+    pub fn check_access(&mut self) {
         self.access.is_old = true;
         self.access.questions.clear();
         self.asked.remove(&Kind::Access);
-        self.stop_reading();
+    }
+
+    /// The rights are known. What came or still comes for other rooms than the ones that we may read now is not for us.
+    fn end_check(&mut self, now: Time) {
+        if self.asks_access() {
+            return;
+        }
+        let rooms: Vec<String> = self.allowed().map(|(id, _)| id.clone()).collect();
+        let is_other = |request: &Request| match request {
+            Request::Sync { rooms: of, .. } => *of != rooms,
+            Request::Page { room, .. } => !rooms.contains(room),
+            _ => false,
+        };
+        self.asked.retain(|_, (_, request)| !is_other(request));
+        let mut early = mem::take(&mut self.early);
+        early.retain(|(request, _)| !is_other(request));
+        for (request, body) in early {
+            self.read_answer(now, &request, &body);
+        }
     }
 
     /// What comes in while we do not know what we may read is not for us.
     fn stop_reading(&mut self) {
+        self.early.clear();
         self.asked.remove(&Kind::Sync);
         self.asked.remove(&Kind::Page);
+    }
+
+    /// Nobody waits for the rights any more. If they were not here yet, they have to be asked again, and until then what
+    /// waits for them is not for us.
+    fn give_up_access(&mut self) {
+        if self.asks_access() {
+            self.ask_access();
+        }
     }
 
     fn asks_access(&self) -> bool {
@@ -425,13 +462,14 @@ impl Chat {
         let Some(place) = self.place_mut(conversation) else {
             return;
         };
-        place.room.seen(id);
+        place.room.read(id);
         self.changed.insert(conversation.clone());
     }
 
     /// The program ends. From now on only the read positions leave, without a pause between them.
     pub fn close(&mut self) {
         self.closes = true;
+        self.give_up_access();
         self.asked.retain(|kind, _| *kind == Kind::Read);
     }
 
@@ -696,8 +734,11 @@ impl Chat {
         if self.closes {
             return None;
         }
-        self.access(now)
-            .or_else(|| self.page(now))
+        if let Some(request) = self.access(now) {
+            return Some(request);
+        }
+        self.end_check(now);
+        self.page(now)
             .or_else(|| self.sync(now))
             .or_else(|| self.message(now))
     }
@@ -723,7 +764,6 @@ impl Chat {
                 asked: now,
                 questions: channels.chunks(CHANNELS).map(<[u32]>::to_vec).collect(),
             };
-            self.stop_reading();
         }
         if !self.can_ask(Kind::Access, now) {
             return None;
@@ -812,13 +852,28 @@ impl Chat {
 
     /// `status` is the number of HTTP. A redirect is an error too: it would lead to somebody else.
     pub fn on_answer(&mut self, now: Time, ticket: Ticket, status: u16, body: &[u8]) {
+        self.take_answer(now, ticket, status, body);
+        // It can be the last one about the rights. This cannot wait for the next question: another answer can come first.
+        self.end_check(now);
+    }
+
+    fn take_answer(&mut self, now: Time, ticket: Ticket, status: u16, body: &[u8]) {
         let Some(request) = self.take(ticket) else {
             return;
         };
         if status != 200 || body.len() > request.longest() {
             return self.on_refusal(now, request, status, body);
         }
-        let read = match &request {
+        let is_reading = matches!(request, Request::Sync { .. } | Request::Page { .. });
+        if is_reading && self.asks_access() {
+            self.early.push((request, body.to_vec()));
+            return;
+        }
+        self.read_answer(now, &request, body);
+    }
+
+    fn read_answer(&mut self, now: Time, request: &Request, body: &[u8]) {
+        let read = match request {
             Request::Token { .. } => self.on_token(body),
             Request::Access { channels } => self.on_access(channels, body),
             Request::Sync { rooms, since, .. } => self.on_sync(rooms, since.is_none(), body),
@@ -836,7 +891,7 @@ impl Chat {
                 self.waits.remove(&request.kind());
                 self.is_working |= matches!(request, Request::Sync { .. });
             }
-            Err(Shape) => self.again(now, &request, None),
+            Err(Shape) => self.again(now, request, None),
         }
     }
 
@@ -893,6 +948,7 @@ impl Chat {
                     self.stop = Some(Stop::TokenRefused);
                 }
                 self.needs_token = true;
+                self.give_up_access();
                 self.asked.clear();
             }
             // The server will not change its mind.
@@ -1040,8 +1096,7 @@ impl Chat {
         for (id, place) in places.filter(|(_, place)| channel(&place.conversation) == Some(wanted))
         {
             if place.is_allowed && !is_allowed {
-                // Nothing of it stays in memory.
-                place.room = Room::new(false);
+                place.room.empty();
                 self.synced.remove(id);
             }
             if place.is_allowed != is_allowed {
@@ -1058,7 +1113,9 @@ impl Chat {
         let us = login.user.clone();
         let is_wanted = |id: &str| {
             let is_allowed = self.places.get(id).is_some_and(|place| place.is_allowed);
-            is_allowed && asked.iter().any(|room| room == id)
+            // News for a room that was emptied in the meantime begins after what it lost.
+            let has_rest = is_first || self.synced.contains(id);
+            is_allowed && has_rest && asked.iter().any(|room| room == id)
         };
         let (sync, others) = Sync::parse(body, &login.bot, is_wanted)?;
         self.is_doubtful = false;
@@ -1072,7 +1129,9 @@ impl Chat {
             place.room.compare(&self.positions);
         }
         if is_first {
-            self.synced = asked.iter().cloned().collect();
+            // Of the others nothing was read. If we may read one again later, it needs all of it.
+            let read = self.allowed().map(|(id, _)| id);
+            self.synced = read.filter(|id| asked.contains(id)).cloned().collect();
         }
         self.since = Some(sync.next);
         for id in others {
