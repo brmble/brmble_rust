@@ -9,6 +9,7 @@ use crate::Time;
 use crate::answers::{self, Event, Login, Page, Refusal, RoomNews, Shape, Sync, What};
 use crate::request::{Request, Ticket, Transaction};
 use crate::room::{Entry, Room, Unread};
+use crate::text::Plain;
 
 /// Longest message that we send, in bytes.
 pub const MAX_TEXT: usize = 16 * 1024;
@@ -538,10 +539,10 @@ impl Chat {
         let Some((place, login)) = self.place(conversation).zip(self.login.as_ref()) else {
             return Vec::new();
         };
-        let line = |entry: &Entry| {
+        let line = |(entry, text): (&Entry, Option<(&Plain, bool)>)| {
             let (text, reply_to) = match &entry.what {
                 What::Deleted => (None, None),
-                What::Message { reply_to, .. } => (place.room.text(entry), reply_to.clone()),
+                What::Message { reply_to, .. } => (text, reply_to.clone()),
                 _ => return None,
             };
             let user = entry.author.user.clone();
@@ -558,7 +559,7 @@ impl Chat {
                 reply_to,
             })
         };
-        place.room.entries().filter_map(line).collect()
+        place.room.texts().into_iter().filter_map(line).collect()
     }
 
     pub fn has_older(&self, conversation: &Conversation) -> bool {
