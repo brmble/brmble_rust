@@ -3,5 +3,125 @@
  "command": "uv run harness collection --recordings DIR",
  "rule": "The last outcome has to be a pass, with the instrument and the limits of the rehearsal, and none before it may have failed. If the collection does not meet its limits, it is not used without the owner: then `owner_decision` says what he decided, with the date. The next outcome takes that away again",
  "owner_decision": null,
- "attempts": []
+ "attempts": [
+  {
+   "attempt": 1,
+   "on": "2026-12-30",
+   "commit": "2bd43d836178dde30d6022b4d45ca47a9499b97a",
+   "result": "fail",
+   "instrument": "53b7a8601e6e1f897adce77aadb819820b88486210fa6966e9d7362ae576bb5c",
+   "limits_sha256": "585d259c3436c9221ab614eccfd38071a3415b4721031a8d1c3d9cd342ef23bc",
+   "recordings_sha256": "0f6ecec776e230d25c50fa5ee4818707df6c4bf45ff639615355d44f1e224705",
+   "outside": {
+    "codec-40k-10ms": 0,
+    "codec-72k-10ms": 0,
+    "codec-40k-20ms": 0,
+    "rig-default": 3,
+    "rig-tuned": 3
+   },
+   "beyond": {
+    "sof07508/0": [
+     "hum_db"
+    ],
+    "scf04310/0": [
+     "hum_db"
+    ],
+    "som02436/0": [
+     "hum_db"
+    ],
+    "sof07508/1": [
+     "hum_db"
+    ],
+    "scf04310/1": [
+     "hum_db"
+    ],
+    "sof07508/2": [
+     "hum_db"
+    ],
+    "scf04310/2": [
+     "hum_db"
+    ],
+    "som02436/2": [
+     "hum_db"
+    ],
+    "scf04310/3": [
+     "hum_db"
+    ],
+    "som02436/3": [
+     "hum_db"
+    ],
+    "sof07508/4": [
+     "hum_db"
+    ],
+    "scf04310/4": [
+     "hum_db"
+    ],
+    "som02436/4": [
+     "hum_db"
+    ],
+    "mim03397/4": [
+     "hum_db"
+    ],
+    "scf04310/5": [
+     "hum_db"
+    ],
+    "som02436/5": [
+     "hum_db"
+    ],
+    "sof07508/6": [
+     "hum_db"
+    ],
+    "scf04310/6": [
+     "hum_db"
+    ],
+    "som02436/6": [
+     "hum_db"
+    ],
+    "sof07508/7": [
+     "hum_db"
+    ],
+    "scf04310/7": [
+     "hum_db"
+    ],
+    "som02436/7": [
+     "hum_db"
+    ],
+    "sof07508/8": [
+     "hum_db"
+    ],
+    "scf04310/8": [
+     "hum_db"
+    ],
+    "sof07508/9": [
+     "hum_db"
+    ],
+    "scf04310/9": [
+     "hum_db"
+    ],
+    "som02436/9": [
+     "hum_db"
+    ],
+    "scf04310/10": [
+     "hum_db"
+    ],
+    "som02436/10": [
+     "hum_db"
+    ],
+    "scf04310/11": [
+     "hum_db"
+    ],
+    "som02436/11": [
+     "hum_db"
+    ]
+   },
+   "stored_otherwise": [],
+   "medians": {
+    "follows_db": 41.3171,
+    "edge_8000_db": 3.8215,
+    "edge_11000_db": 2.726,
+    "edge_16000_db": 2.3366
+   }
+  }
+ ],
+ "split": "check"
 }

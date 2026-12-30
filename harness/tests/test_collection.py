@@ -98,16 +98,19 @@ def count_of_now(lim):
 
 
 def frozen(monkeypatch, tmp_path, hashed, change=None):
-    """As if the declaration of the next rehearsal had this hash of the limits. True is the right one."""
-    d = json.loads(closed.path(closed.NEXT[0]).read_text(encoding="utf-8")) | {"limits_sha256": hashed}
+    """As if the declaration of the next rehearsal had this hash of the limits. True is the right one.
+
+    Nothing was used or checked yet: what the real files say about that grows, and is not for a test.
+    """
+    unused = {"attempts": [], "owner_decision": None}
+    d = json.loads(closed.path(closed.NEXT[0]).read_text(encoding="utf-8")) | {"limits_sha256": hashed} | unused
     path = tmp_path / "limits.json"
     lim = json.loads(config.PATH.read_text())
     count = count_of_now(lim)
     path.write_text(json.dumps(lim | {closed.COUNT: change(json.loads(json.dumps(count))) if change else count}))
     for split in (*closed.ONCE, closed.CHECK):
-        (tmp_path / closed.path(split).name).write_text(
-            closed.path(split).read_text(encoding="utf-8"), encoding="utf-8"
-        )
+        real = json.loads(closed.path(split).read_text(encoding="utf-8"))
+        (tmp_path / closed.path(split).name).write_text(json.dumps(real | unused), encoding="utf-8")
     monkeypatch.setattr(config, "PATH", path)
     if hashed is True:
         d["limits_sha256"] = closed.limits_sha256()
