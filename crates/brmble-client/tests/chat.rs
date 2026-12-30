@@ -142,7 +142,10 @@ fn messages_go_both_ways() {
         (stored[0].number, stored[0].text.as_str()),
         (number, "hello too")
     );
-    // Who writes has read what was there, and the server hears that.
+    // Ours says nothing about what is before it. The window tells what the user saw, and the server hears that.
+    assert_eq!(bench.unread(), 1);
+    let last = bench.view().unwrap().lines[1].id.clone();
+    bench.chat.read(HERE, last);
     bench.until("it is read", |bench| {
         bench.unread() == 0 && bench.server.unread(1, &bench.user()) == 0
     });

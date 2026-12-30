@@ -91,6 +91,9 @@ struct Server {
     most: (usize, usize),
     /// It gave a page after which nobody can go on.
     is_stuck: bool,
+    /// By account and room, up to where the user really read, here or in the old client. The positions of the server
+    /// come from the chat too, so they can be wrong.
+    really_read: BTreeMap<(usize, usize), usize>,
 }
 
 impl Server {
@@ -106,6 +109,7 @@ impl Server {
             blanks: 0,
             most: (10, 50),
             is_stuck: false,
+            really_read: BTreeMap::new(),
         };
         for _ in 0..TALKS {
             server.new_room();
@@ -159,8 +163,14 @@ impl Server {
         self.rooms[room].read[account] = Some((event, self.now));
     }
 
+    fn really_reads(&mut self, account: usize, room: usize, event: usize) {
+        let read = self.really_read.entry((account, room)).or_default();
+        *read = event.max(*read);
+    }
+
     /// The old client only goes forward.
     fn old_client_reads(&mut self, room: usize, event: usize) {
+        self.really_reads(self.account(), room, event);
         if self.position(room) < Some(event) {
             self.read(room, event);
         }
@@ -224,6 +234,8 @@ impl Server {
                 self.old_client_reads(room, event);
             }
             let mut answer = json!({});
+            // For the test: what was there. The chat does not know this field.
+            let border = end - 1;
             if new < end {
                 answer["timeline"] = json!({ "events": timeline, "limited": start > new, "prev_batch": format!("p{start}") });
             }
@@ -235,6 +247,7 @@ impl Server {
                 ] });
             }
             if answer != json!({}) {
+                answer["border"] = json!(border);
                 join.insert(name(room), answer);
             }
         }
@@ -361,6 +374,8 @@ struct World {
     yes: [bool; TALKS],
     /// The newest position of each room that the chat heard of.
     heard: BTreeMap<usize, usize>,
+    /// The rooms of which a history came since the chat began.
+    looked_at: BTreeSet<usize>,
     /// Every room that a conversation ever had.
     rooms_of: [BTreeSet<usize>; TALKS],
     /// By the text of each of our messages.
@@ -368,11 +383,9 @@ struct World {
     sent: BTreeMap<SendId, Origin>,
     stored: Vec<SendId>,
     said: u8,
-    /// The rights are asked, and what is on its way goes on.
-    checks: bool,
     /// The channels of which the chat still waits for the rights. `None` if it has to ask for all of them.
     open_rights: Option<BTreeSet<u32>>,
-    /// News that came meanwhile. The next question for news tells whether the chat took them.
+    /// News that came meanwhile. The chat reads them when it has the rights.
     early: Vec<(Request, Value)>,
     /// What a window shows that only looks again when it is told that something changed.
     window: Vec<(Vec<String>, usize)>,
@@ -395,12 +408,12 @@ impl World {
             known: None,
             yes: [false; TALKS],
             heard: BTreeMap::new(),
+            looked_at: BTreeSet::new(),
             rooms_of: [0, 1, 2].map(|room| BTreeSet::from([room])),
             written: BTreeMap::new(),
             sent: BTreeMap::new(),
             stored: Vec::new(),
             said: 0,
-            checks: false,
             open_rights: None,
             early: Vec::new(),
             window: vec![(Vec::new(), 0); TALKS],
@@ -408,6 +421,9 @@ impl World {
     }
 
     /// What was on its way gets there before the new start has a token, or never.
+    /// The chat keeps nothing on the PC. **If it ends before the server has the first position of a channel, the next
+    /// start begins anew, and what came in between counts as read.** So the border is forgotten here too (`looked_at`),
+    /// and no test says anything about those messages.
     fn restart(&mut self) {
         self.late_ones_arrive();
         self.chat = new_chat();
@@ -415,10 +431,10 @@ impl World {
         self.known = None;
         self.yes = [false; TALKS];
         self.heard.clear();
+        self.looked_at.clear();
         self.sent.clear();
         self.stored.clear();
         self.early.clear();
-        self.checks = false;
         self.open_rights = None;
         self.window = vec![(Vec::new(), 0); TALKS];
         self.server.is_stuck = false;
@@ -441,7 +457,6 @@ impl World {
         for asked in &mut self.asked {
             asked.is_void |= matches!(asked.request, Request::Access { .. });
         }
-        self.checks = true;
         self.open_rights = None;
     }
 
@@ -475,7 +490,6 @@ impl World {
     }
 
     fn void_reading(&mut self) {
-        self.checks = false;
         self.open_rights = None;
         self.early.clear();
         for asked in &mut self.asked {
@@ -499,7 +513,6 @@ impl World {
         let rooms = self.known.map(|(_, rooms)| rooms);
         match &request {
             Request::Access { .. } => {
-                self.checks = true;
                 if self.open_rights.as_ref().is_none_or(BTreeSet::is_empty) {
                     self.open_rights = Some(BTreeSet::from([1, 2]));
                 }
@@ -512,11 +525,7 @@ impl World {
                     "it sends {event}, and heard of {heard:?}"
                 );
             }
-            Request::Sync {
-                rooms: asked,
-                since,
-                ..
-            } => {
+            Request::Sync { rooms: asked, .. } => {
                 let shown = (0..TALKS)
                     .filter(|talk| self.is_shown(*talk))
                     .map(|talk| name(rooms.unwrap()[talk]));
@@ -524,14 +533,8 @@ impl World {
                     asked.iter().cloned().collect::<BTreeSet<_>>(),
                     shown.collect()
                 );
-                self.checks = false;
                 for asked in &mut self.asked {
                     asked.is_void |= matches!(asked.request, Request::Sync { .. });
-                }
-                for (early, answer) in std::mem::take(&mut self.early) {
-                    if since.as_deref() == answer["next_batch"].as_str() {
-                        self.hears(&early, 200, &answer);
-                    }
                 }
             }
             Request::Page { .. } => {
@@ -586,7 +589,10 @@ impl World {
         let asked = self.asked.remove(which);
         let (status, answer) = asked.answer.unwrap();
         if asked.is_void {
-        } else if self.checks && status == 200 && matches!(asked.request, Request::Sync { .. }) {
+        } else if self.waits_for_rights()
+            && status == 200
+            && matches!(asked.request, Request::Sync { .. })
+        {
             self.early.push((asked.request, answer.clone()));
         } else {
             self.hears(&asked.request, status, &answer);
@@ -623,6 +629,7 @@ impl World {
             }
             return;
         }
+        let shown: Vec<bool> = (0..TALKS).map(|talk| self.is_shown(talk)).collect();
         let mut hear = |event: &str| {
             let (room, event) = numbers(event);
             let heard = self.heard.entry(room).or_default();
@@ -646,6 +653,7 @@ impl World {
                 ];
                 if self.known.is_some_and(|(old, _)| old != account) {
                     self.heard.clear();
+                    self.looked_at.clear();
                     for asked in &mut self.asked {
                         asked.is_void = true;
                     }
@@ -674,7 +682,20 @@ impl World {
                     }
                 }
             }
-            Request::Sync { rooms, .. } => {
+            Request::Sync { rooms, since, .. } => {
+                let (account, places) = self.known.unwrap();
+                for (talk, place) in places.into_iter().enumerate() {
+                    let news = &answer["rooms"]["join"][name(place)];
+                    let border = news["border"].as_u64().filter(|_| since.is_none());
+                    let Some(border) = border.filter(|_| shown[talk]) else {
+                        continue;
+                    };
+                    // Without a position all that was there at the first start counts as read. That is what the server
+                    // had, whatever the chat makes of it.
+                    if self.looked_at.insert(place) && news["account_data"].is_null() {
+                        self.server.really_reads(account, place, border as usize);
+                    }
+                }
                 for room in rooms {
                     let data =
                         &answer["rooms"]["join"][room]["account_data"]["events"][0]["content"];
@@ -716,11 +737,14 @@ impl World {
                 self.asked[which].is_void = true;
             }
         }
-        // What waited for the rights is thrown away for the same reason.
-        let early = std::mem::take(&mut self.early).into_iter();
-        self.early = early
-            .filter(|(request, _)| !self.is_for_others(request))
-            .collect();
+        // What waited for the rights is read when they are there, or thrown away for the same reason.
+        if !self.waits_for_rights() {
+            for (request, answer) in std::mem::take(&mut self.early) {
+                if !self.is_for_others(&request) {
+                    self.hears(&request, 200, &answer);
+                }
+            }
+        }
         let changed = self.chat.take_changed();
         for talk in 0..TALKS {
             if changed.contains(&conversation(talk)) {
@@ -775,6 +799,9 @@ impl World {
         let conversation = conversation(talk);
         if let Some(line) = self.chat.lines(&conversation).iter().rev().nth(back) {
             self.chat.read(&conversation, &line.id);
+            let (room, event) = numbers(&line.id);
+            let account = self.known.unwrap().0;
+            self.server.really_reads(account, room, event);
         }
     }
 
@@ -883,11 +910,28 @@ impl World {
                 self.chat.unread(&conversation(talk)),
                 self.server.new_in(room),
             );
-            if unread.more {
-                // Without a way back nobody can know more, and after a hundred it stops to look. That shows as "99+".
-                let is_enough = self.server.is_stuck || new.len() >= 100;
+            // Not from the position of the server: that one comes from the chat.
+            let read = (self.server.account(), room);
+            if let Some(read) = self.server.really_read.get(&read) {
+                let us = ACCOUNTS[self.server.account()];
+                let is_new = |event: &&usize| {
+                    **event > *read && self.server.rooms[room].events[**event].sender != us
+                };
+                let later = all.iter().filter(is_new).count();
                 assert!(
-                    is_enough && count <= new.len().max(1),
+                    unread.more || count >= later,
+                    "nobody saw {later}, and it says {count}"
+                );
+            }
+            if unread.more {
+                // Without a way back nobody can know more. And after a hundred events it stops to look, so it has all
+                // that is new in the last hundred. That shows as "99+".
+                let events = self.server.rooms[room].events.len();
+                let far = events.saturating_sub(100);
+                let is_far = self.server.position(room).is_none_or(|read| read < far);
+                let least = new.iter().filter(|event| **event >= far).count();
+                assert!(
+                    (self.server.is_stuck || is_far && count >= least) && count <= new.len().max(1),
                     "{unread:?}, and it is {}",
                     new.len()
                 );
@@ -942,6 +986,9 @@ enum Step {
     TheyDoSomethingElse(usize),
     OldClientWrites(usize),
     OldClientReads(usize, usize),
+    /// Our user writes on another device and leaves. Just before that somebody else wrote, and nobody saw it. That
+    /// device can tell what it did see.
+    OtherDevice(usize, bool),
     Race,
     Read(usize, usize),
     Say(usize),
@@ -967,6 +1014,11 @@ enum Step {
         is_back: bool,
         /// From a new start, so the whole history is on its way.
         is_start: bool,
+        /// The user was never in this channel, and the first position does not get to the server.
+        is_unknown: bool,
+        /// And its first answer says only that there is more. This many messages come with each answer after it. With
+        /// one, the rights of the other channel go then. With many, the oldest of them do not stay in memory.
+        gap: Option<usize>,
         /// Another answer says so while the rights are asked, and mostly after a history, a page or news came.
         token_ends: bool,
         /// Later answers can hide what went wrong here, so mostly it looks at once.
@@ -1009,6 +1061,9 @@ enum Move {
     Older,
 }
 
+/// Two answers with so many are more than a closed channel keeps.
+const MANY: usize = 200;
+
 fn moves(most: usize) -> impl Strategy<Value = Vec<Move>> {
     let one = prop_oneof![
         1 => Just(Move::TheyWrite),
@@ -1029,25 +1084,30 @@ fn moves(most: usize) -> impl Strategy<Value = Vec<Move>> {
 fn flicker() -> impl Strategy<Value = Step> {
     let no = prop_oneof![4 => Just(No::Says), 1 => Just(No::Refuses), 1 => Just(No::Garbles)];
     let is_back = prop::bool::weighted(0.8);
-    let [start, end, looks] = [0.4, 0.3, 0.7].map(prop::bool::weighted);
+    let [start, unknown, end, looks] = [0.4, 0.2, 0.3, 0.7].map(prop::bool::weighted);
+    let gap = prop_oneof![5 => Just(None), 4 => Just(Some(1)), 1 => Just(Some(MANY))];
     let all = (
         0..2usize,
         no,
         moves(4),
         moves(6),
         is_back,
-        (start, end, looks),
+        (start, unknown, gap, end, looks),
     );
     all.prop_map(
-        |(talk, no, before, after, is_back, (is_start, token_ends, looks))| Step::Flicker {
-            talk,
-            no,
-            before,
-            after,
-            is_back,
-            is_start,
-            token_ends,
-            looks,
+        |(talk, no, before, after, is_back, (is_start, is_unknown, gap, token_ends, looks))| {
+            Step::Flicker {
+                talk,
+                no,
+                before,
+                after,
+                is_back,
+                is_start,
+                is_unknown,
+                gap,
+                token_ends,
+                looks,
+            }
         },
     )
 }
@@ -1059,6 +1119,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => talk.clone().prop_map(Step::TheyDoSomethingElse),
         1 => talk.clone().prop_map(Step::OldClientWrites),
         2 => (talk.clone(), 0..5usize).prop_map(|(talk, back)| Step::OldClientReads(talk, back)),
+        1 => (talk.clone(), any::<bool>()).prop_map(|(talk, tells)| Step::OtherDevice(talk, tells)),
         1 => Just(Step::Race),
         3 => (talk.clone(), 0..8usize).prop_map(|(talk, back)| Step::Read(talk, back)),
         2 => talk.clone().prop_map(Step::Say),
@@ -1211,6 +1272,15 @@ impl World {
                 self.server
                     .old_client_reads(room_of[talk], last.saturating_sub(back));
             }
+            Step::OtherDevice(talk, tells) => {
+                let room = room_of[talk];
+                let saw = self.server.rooms[room].events.len() - 1;
+                self.server.writes(room, THEM);
+                self.server.writes(room, ACCOUNTS[self.server.account()]);
+                if tells {
+                    self.server.old_client_reads(room, saw);
+                }
+            }
             Step::Race => self.server.races = true,
             Step::Read(talk, back) => self.reads(talk, back),
             Step::Say(talk) => self.says(talk),
@@ -1250,10 +1320,18 @@ impl World {
                 after,
                 is_back,
                 is_start,
+                is_unknown,
+                gap,
                 token_ends,
                 looks,
             } => {
-                if is_start {
+                let gap = gap.filter(|_| is_unknown);
+                if is_unknown {
+                    self.new_room(talk);
+                    self.server.writes(self.server.room_of[talk], THEM);
+                    self.server.allowed[talk] = true;
+                }
+                if is_start || is_unknown {
                     self.restart();
                     // The token and the rights.
                     for _ in 0..2 {
@@ -1261,11 +1339,40 @@ impl World {
                         self.comes_back(0);
                     }
                 }
+                if is_unknown {
+                    self.server.blanks = usize::from(gap.is_some());
+                    self.moves(talk, Move::Ask);
+                    self.moves(talk, Move::ReadingComes);
+                    self.ask();
+                    let is_page = |request: &Request| matches!(request, Request::Page { .. });
+                    if let Some(which) = find(self, is_page) {
+                        self.loses(which, false);
+                    }
+                    let usual = self.server.most.0;
+                    let answers = if gap == Some(MANY) { 2 } else { 1 };
+                    for count in gap.into_iter().cycle().take(answers) {
+                        self.server.most.0 = usual.max(count);
+                        for _ in 0..count {
+                            self.moves(talk, Move::TheyWrite);
+                        }
+                        self.moves(talk, Move::Ask);
+                        self.moves(talk, Move::ReadingComes);
+                    }
+                    self.server.most.0 = usual;
+                    let is_read = |request: &Request| matches!(request, Request::Read { .. });
+                    if let Some(which) = find(self, is_read) {
+                        self.loses(which, false);
+                    }
+                }
                 if token_ends {
                     // The room for two people needs no rights.
                     self.says(2);
                 }
-                self.flickers(talk, no, before, after, is_back, token_ends);
+                // After many the page has to come first: another history would give up the start as well.
+                if gap != Some(MANY) {
+                    let talk = if gap.is_some() { 1 - talk } else { talk };
+                    self.flickers(talk, no, before, after, is_back, token_ends);
+                }
                 if looks {
                     self.ask_access();
                     self.rests();
@@ -1942,6 +2049,229 @@ fn nothing_shows_when_the_token_ends_while_the_rights_are_asked() {
     world.is_right();
 }
 
+/// At the first start all counts as read, but not what is written after that. The server does not know it yet when the
+/// rights go.
+#[test]
+fn the_first_position_stays_when_the_channel_goes() {
+    let mut world = World::new();
+    world.server.writes(ROOM, THEM);
+    for _ in 0..3 {
+        assert!(world.ask());
+        world.comes_back(0);
+    }
+    assert_eq!(world.seen(ROOM), (vec![id(0, 1)], 0));
+    world.server.allowed[ROOM] = false;
+    world.ask_access();
+    while world.ask() {
+        let is_read = |request: &Request| matches!(request, Request::Read { .. });
+        if let Some(which) = find(&world, is_read) {
+            world.loses(which, false);
+        }
+    }
+    world.comes_back(0);
+    assert!(!world.is_shown(ROOM));
+    let new = world.server.writes(ROOM, THEM);
+    world.server.allowed[ROOM] = true;
+    world.ask_access();
+    world.rests();
+    assert_eq!(world.seen(ROOM), (vec![id(0, 1), id(0, new)], 1));
+    world.is_right();
+}
+
+/// The first answer has a gap and nothing else, so nobody knows the first position yet. Then what is new when the
+/// channel is back is not known either, and it may not count as read.
+#[test]
+fn nothing_counts_as_read_when_the_channel_goes_before_the_first_position() {
+    let mut world = World::new();
+    world.server.writes(ROOM, THEM);
+    world.server.blanks = 1;
+    for _ in 0..3 {
+        assert!(world.ask());
+        world.comes_back(0);
+    }
+    assert!(world.seen(ROOM).0.is_empty());
+    let new = world.server.writes(ROOM, THEM);
+    world.server.allowed[ROOM] = false;
+    world.ask_access();
+    let rights = |request: &Request| matches!(request, Request::Access { .. });
+    all_asked(&mut world);
+    world.comes_back(find(&world, rights).unwrap());
+    assert!(!world.is_shown(ROOM));
+    world.server.allowed[ROOM] = true;
+    world.ask_access();
+    world.rests();
+    assert_eq!(world.seen(ROOM).0, vec![id(0, 1), id(0, new)]);
+    assert!(world.seen(ROOM).1 > 0, "nobody saw it");
+    world.is_right();
+}
+
+/// The same when a second gap comes before the first one is closed. The page before the second one has news in it.
+#[test]
+fn nothing_counts_as_read_after_two_gaps_without_a_position() {
+    let mut world = World::new();
+    world.server.writes(ROOM, THEM);
+    world.server.blanks = 1;
+    for _ in 0..3 {
+        assert!(world.ask());
+        world.comes_back(0);
+    }
+    for count in [2, 12] {
+        for _ in 0..count {
+            world.server.writes(ROOM, THEM);
+        }
+        all_asked(&mut world);
+        let page = find(&world, |request| matches!(request, Request::Page { .. }));
+        if let Some(page) = page {
+            world.loses(page, false);
+        }
+        let news = find(&world, |request| matches!(request, Request::Sync { .. }));
+        world.comes_back(news.unwrap());
+    }
+    world.rests();
+    assert_eq!(world.seen(ROOM).0.len(), 15);
+    assert!(world.seen(ROOM).1 >= 14, "nobody saw them");
+    world.is_right();
+}
+
+/// He read more on another device while the channel was gone here.
+#[test]
+fn a_newer_position_from_elsewhere_counts_when_the_channel_is_back() {
+    let mut world = quiet();
+    for _ in 0..3 {
+        world.server.writes(ROOM, THEM);
+    }
+    world.rests();
+    world.reads(ROOM, 2);
+    world.server.allowed[ROOM] = false;
+    world.ask_access();
+    world.rests();
+    let newest = world.server.writes(ROOM, THEM);
+    world.server.old_client_reads(ROOM, newest - 1);
+    world.server.allowed[ROOM] = true;
+    world.ask_access();
+    world.rests();
+    assert_eq!(world.seen(ROOM).1, 1);
+    assert_eq!(world.server.position(ROOM), Some(newest - 1));
+    world.is_right();
+}
+
+/// It is what the other one read, and he can have read less.
+#[test]
+fn a_position_does_not_stay_for_another_account() {
+    let mut world = quiet();
+    for _ in 0..3 {
+        world.server.writes(ROOM, THEM);
+    }
+    world.rests();
+    world.reads(ROOM, 0);
+    world.server.allowed[ROOM] = false;
+    world.ask_access();
+    all_asked(&mut world);
+    world.asked.clear();
+    world.server.tokens.push(1);
+    world.server.read(ROOM, 1);
+    world.server.allowed[ROOM] = true;
+    world.chat.set_channels(BTreeSet::from([1]));
+    world.chat.set_channels(BTreeSet::from([1, 2]));
+    world.now += Duration::from_secs(100);
+    world.rests();
+    assert_eq!(world.known.unwrap().0, 1);
+    assert_eq!(world.seen(ROOM).1, 2);
+    assert_eq!(world.server.position(ROOM), Some(1));
+}
+
+/// I write and go to another channel, here or on another device, and just before mine somebody else writes there.
+/// Nobody saw that, and nobody may take it away on the other device either.
+#[test]
+fn what_came_just_before_ours_stays_new() {
+    for is_from_here in [true, false] {
+        let mut world = quiet();
+        let before = world.server.position(ROOM);
+        if is_from_here {
+            world.says(ROOM);
+        }
+        let theirs = world.server.writes(ROOM, THEM);
+        if !is_from_here {
+            world.server.writes(ROOM, US);
+        }
+        world.rests();
+        let unread = world.chat.unread(&conversation(ROOM));
+        assert_eq!((unread.count, unread.first), (1, Some(id(ROOM, theirs))));
+        assert_eq!(world.server.position(ROOM), before);
+        // Also after a new start, and until he looks.
+        world.restart();
+        world.rests();
+        assert_eq!(world.seen(ROOM).1, 1);
+        world.reads(ROOM, 1);
+        world.rests();
+        assert_eq!(world.seen(ROOM).1, 0);
+        // The server has it too, up to ours.
+        assert_eq!(world.server.position(ROOM), Some(theirs + 1));
+    }
+}
+
+/// Nobody knows yet where the first start was, and another history comes, because there is one more channel. What was
+/// written in between is in it.
+#[test]
+fn a_later_history_does_not_move_the_first_start() {
+    let mut world = World::new();
+    world.server.allowed[1] = false;
+    world.server.writes(ROOM, THEM);
+    world.server.blanks = 1;
+    for _ in 0..3 {
+        assert!(world.ask());
+        world.comes_back(0);
+    }
+    let new = world.server.writes(ROOM, THEM);
+    all_asked(&mut world);
+    let page = find(&world, |request| matches!(request, Request::Page { .. }));
+    world.loses(page.unwrap(), false);
+    let news = find(&world, |request| matches!(request, Request::Sync { .. }));
+    world.comes_back(news.unwrap());
+    assert_eq!(world.seen(ROOM).0, vec![id(0, new)]);
+    world.server.allowed[1] = true;
+    world.ask_access();
+    world.rests();
+    assert_eq!(world.seen(ROOM).0, vec![id(0, 1), id(0, new)]);
+    assert!(world.seen(ROOM).1 > 0, "nobody saw it");
+    world.is_right();
+}
+
+/// Nobody knows yet where the first start was, and so much is written in a closed channel that the oldest of it do not
+/// stay. The page that comes then is from after the first start.
+#[test]
+fn what_does_not_stay_in_memory_takes_the_first_start_along() {
+    let mut world = World::new();
+    world.chat.open(None);
+    world.server.writes(ROOM, THEM);
+    world.server.blanks = 1;
+    for _ in 0..3 {
+        assert!(world.ask());
+        world.comes_back(0);
+    }
+    world.server.most.0 = MANY;
+    for _ in 0..2 {
+        for _ in 0..MANY {
+            world.server.writes(ROOM, THEM);
+        }
+        all_asked(&mut world);
+        if let Some(page) = find(&world, |request| matches!(request, Request::Page { .. })) {
+            world.loses(page, false);
+        }
+        let news = find(&world, |request| matches!(request, Request::Sync { .. }));
+        world.comes_back(news.unwrap());
+    }
+    assert!(world.seen(ROOM).0.len() < 2 * MANY, "all of it stayed");
+    world.rests();
+    let unread = world.chat.unread(&conversation(ROOM));
+    assert!(
+        unread.count >= MANY && unread.more,
+        "nobody saw them: {unread:?}"
+    );
+    assert_eq!(world.server.position(ROOM), None);
+    world.is_right();
+}
+
 /// Something did change: what came in the meantime is not for us.
 #[test]
 fn a_change_while_the_rights_are_checked_throws_away_what_came() {
@@ -2016,7 +2346,8 @@ fn a_refusal_for_an_old_place_takes_no_new_one_away() {
 fn older_messages_are_on_their_way_until_they_are_here() {
     let mut world = quiet();
     for _ in 0..30 {
-        world.server.writes(ROOM, US);
+        let event = world.server.writes(ROOM, US);
+        world.server.old_client_reads(ROOM, event);
     }
     world.restart();
     let here = conversation(ROOM);

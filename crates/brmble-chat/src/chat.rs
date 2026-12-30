@@ -462,7 +462,7 @@ impl Chat {
         let Some(place) = self.place_mut(conversation) else {
             return;
         };
-        place.room.seen(id);
+        place.room.read(id);
         self.changed.insert(conversation.clone());
     }
 
@@ -1096,8 +1096,7 @@ impl Chat {
         for (id, place) in places.filter(|(_, place)| channel(&place.conversation) == Some(wanted))
         {
             if place.is_allowed && !is_allowed {
-                // Nothing of it stays in memory.
-                place.room = Room::new(false);
+                place.room.empty();
                 self.synced.remove(id);
             }
             if place.is_allowed != is_allowed {
