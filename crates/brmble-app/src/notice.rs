@@ -1,7 +1,9 @@
 //! Messages above the page: something is wrong or different, and the program goes on.
 
+use brmble_client::Fingerprint;
+
 use crate::key::KeyTrouble;
-use crate::words::Offline;
+use crate::words::{Offline, fingerprint};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Notice {
@@ -23,10 +25,31 @@ pub enum Notice {
     KeyForgotten,
     /// We did not get into a channel, or the server refused something else. With the reason.
     Channel(String),
+    /// The chat of the server does not work, and voice does.
+    Chat(ChatTrouble),
     /// Something was not saved or not read. With what that was.
     Storage(String),
     /// Nobody can compare the certificate of the server with an earlier one.
     FirstVisit,
+}
+
+/// Why the chat of the server does not work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatTrouble {
+    /// It is tried again and again.
+    NoAnswer,
+    /// It has this certificate now, and had another one before.
+    Certificate(Fingerprint),
+    /// It does not know who we are.
+    NotKnown,
+    NameTaken,
+    Refused,
+    /// It gave us another account, and a new chat began.
+    OtherAccount,
+    /// It did that again, so there is no chat until the next connection.
+    ManyAccounts,
+    /// It is our own fault.
+    Broken,
 }
 
 /// Why a device does not work.
@@ -49,6 +72,8 @@ pub enum Act {
     ChooseDevice,
     TryKey,
     ChooseKey,
+    TryChat,
+    TrustChat,
     Close,
 }
 
@@ -60,6 +85,8 @@ impl Act {
             Self::ChooseDevice => "Choose another",
             Self::TryKey => "Try again",
             Self::ChooseKey => "Choose a key",
+            Self::TryChat => "Try again",
+            Self::TrustChat => "Trust it",
             Self::Close => "OK",
         }
     }
@@ -78,6 +105,7 @@ impl Notice {
             Self::TalkKey(_) => "talk-key",
             Self::KeyForgotten => "key-forgotten",
             Self::Channel(_) => "channel",
+            Self::Chat(_) => "chat",
             Self::Storage(_) => "storage",
             Self::FirstVisit => "first-visit",
         }
@@ -114,6 +142,7 @@ impl Notice {
             Self::KeyForgotten => {
                 "You have no talk key any more: Brmble cannot hear the one from before".into()
             }
+            Self::Chat(trouble) => trouble.text(),
             Self::Channel(reason) | Self::Storage(reason) => reason.clone(),
             Self::FirstVisit => {
                 "This is the first time on this server. If its certificate changes \
@@ -134,6 +163,11 @@ impl Notice {
             Self::Bluetooth { .. } => &[Act::UseHeadset, Act::ChooseDevice],
             Self::TalkKey(_) => &[Act::TryKey],
             Self::KeyForgotten => &[Act::ChooseKey, Act::Close],
+            Self::Chat(ChatTrouble::Certificate(_)) => &[Act::TrustChat, Act::Close],
+            Self::Chat(
+                ChatTrouble::OtherAccount | ChatTrouble::ManyAccounts | ChatTrouble::Broken,
+            ) => &[Act::Close],
+            Self::Chat(_) => &[Act::TryChat, Act::Close],
             Self::Channel(_) | Self::Storage(_) | Self::FirstVisit => &[Act::Close],
         }
     }
@@ -151,6 +185,7 @@ impl Notice {
             Self::Bluetooth { .. }
             | Self::KeyForgotten
             | Self::Channel(_)
+            | Self::Chat(_)
             | Self::Storage(_)
             | Self::FirstVisit => false,
         }
@@ -163,6 +198,43 @@ impl Notice {
             Self::Tunnel | Self::Bluetooth { .. } | Self::FirstVisit
         );
         !fine
+    }
+}
+
+impl ChatTrouble {
+    fn text(self) -> String {
+        match self {
+            Self::NoAnswer => {
+                "The chat of the server does not answer. What you see of it can be old".into()
+            }
+            Self::Certificate(new) => format!(
+                "The chat of this server has another certificate than before, so it stands still. Voice goes on. Trust \
+                 it only if whoever runs the server says that this is right: {}",
+                fingerprint(&new.0)
+            ),
+            Self::NotKnown => {
+                "The chat of this server does not know you, so older messages are not here".into()
+            }
+            Self::NameTaken => {
+                "Somebody else has your name in the chat of this server, so older messages are not here"
+                    .into()
+            }
+            Self::Refused => "The chat of the server does not let you in any more".into(),
+            Self::OtherAccount => {
+                "The server gave you another account in the chat, so it begins anew. What you wrote and did not arrive \
+                 is not sent"
+                    .into()
+            }
+            Self::ManyAccounts => {
+                "The server gave you another account in the chat again, so the chat stopped until you connect again. \
+                 What you wrote and did not arrive is not sent"
+                    .into()
+            }
+            Self::Broken => {
+                "The chat stopped because of a fault in Brmble. Connect again to have it back"
+                    .into()
+            }
+        }
     }
 }
 

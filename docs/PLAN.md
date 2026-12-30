@@ -87,7 +87,7 @@ Everything below is a proposal, including the choice of crates and the exact set
 
 Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `brmble-testkit`, and `brmble-cli`, a program without UI for tests. Contents are in [02, section D.2](research/02-audio-stack.md). `brmble_client::call` joins the network, the engine and the devices, so a UI needs only that crate. The UI becomes a separate crate later.
 
-`brmble-chat` is the chat of a Brmble server without I/O: what to ask, what the answers mean, and what is not read yet. It needs nothing of the others. `brmble_client::chat` gives it a connection, on a thread of its own that shares nothing with voice. `brmble-cli` uses that; the window does not yet.
+`brmble-chat` is the chat of a Brmble server without I/O: what to ask, what the answers mean, and what is not read yet. It needs nothing of the others. `brmble_client::chat` gives it a connection, on a thread of its own that shares nothing with voice. `brmble-cli` and the window use that. On a server without it, the window has only what comes in as Mumble text.
 
 `brmble-line` stands apart: a client and a small server that measure which packets a real line loses. Nothing depends on it ([README](../crates/brmble-line/README.md)).
 

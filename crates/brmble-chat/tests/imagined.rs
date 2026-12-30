@@ -1377,6 +1377,37 @@ fn a_refusal_for_an_old_place_takes_no_new_one_away() {
     assert!(page.is_some());
 }
 
+/// The window says so meanwhile.
+#[test]
+fn older_messages_are_on_their_way_until_they_are_here() {
+    let mut world = quiet();
+    for _ in 0..30 {
+        world.server.writes(ROOM, US);
+    }
+    world.restart();
+    let here = conversation(ROOM);
+    world.chat.open(Some(here.clone()));
+    world.rests();
+    world.chat.take_changed();
+    let state = |world: &World| {
+        let chat = &world.chat;
+        (
+            chat.has_older(&here),
+            chat.waits_for_older(&here),
+            chat.begins_here(&here),
+        )
+    };
+    assert_eq!(state(&world), (true, false, false));
+    let newest = world.seen(ROOM).0.last().cloned();
+    assert_eq!(world.chat.newest(&here), newest.as_deref());
+    world.chat.older(&here);
+    assert!(world.chat.take_changed().contains(&here));
+    assert_eq!(state(&world), (true, true, false));
+    world.rests();
+    assert_eq!(state(&world), (false, false, true));
+    assert_eq!(world.seen(ROOM).0.len(), 30);
+}
+
 /// He scrolls back for hours. What he looks at stays, and so does the newest.
 #[test]
 fn scrolling_back_has_an_end() {

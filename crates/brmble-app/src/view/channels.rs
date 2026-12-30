@@ -7,13 +7,16 @@ use gpui::{
 
 use super::View;
 use super::look::{
-    BACKGROUND, COBALT, COBALT_SOFT, FOCUS, HOVER, INK, INK_SOFT, LINE, SIDE, picture,
+    BACKGROUND, COBALT, COBALT_LIGHT, COBALT_SOFT, FOCUS, HOVER, INK, INK_SOFT, LINE, PALE, SIDE,
+    picture,
 };
 use super::part::{Part, part};
 use super::people::{count, sign};
 use super::scroll::scrolls;
+use crate::chat::New;
 use crate::link::Intent;
 use crate::model::{Item, PersonState, Row};
+use brmble_client::ROOT_CHANNEL;
 
 /// Deeper channels move no further to the right, so that something of the name stays.
 const DEEPEST: usize = 6;
@@ -88,10 +91,15 @@ impl View {
             .hover(|style| style.bg(rgb(HOVER)))
             .when(marked, |line| line.bg(rgb(HOVER)))
             .when(ring, |line| line.border_color(rgb(FOCUS)))
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.cursor = row.item;
                 if event.click_count() == 2 {
                     this.join(cx);
+                } else if let Item::Channel(id) = row.item
+                    && this.chat.open
+                    && this.model.chat.is_kept(id)
+                {
+                    this.look_at(id, window, cx);
                 }
                 cx.notify();
             }))
@@ -107,11 +115,55 @@ impl View {
             .count();
         let ours = self.model.own_channel() == Some(id);
         let colour = if ours { COBALT } else { INK };
+        // A channel that is folded speaks for those in it, or nobody would know of them. The root channel only hides
+        // people.
+        let is_folded = open == Some(false) && id != ROOT_CHANNEL;
+        let new_in = if is_folded {
+            self.model.new_inside(id)
+        } else {
+            Vec::from([id])
+        };
+        let new = new_in.iter().map(|id| self.model.chat.new_in(*id));
+        let new = new.fold(New::default(), New::and);
         let label = format!(
-            "{name}, {}{}",
+            "{name}, {}{}{}",
             count(people),
-            if ours { ", you are here" } else { "" }
+            if ours { ", you are here" } else { "" },
+            if new.is_some() {
+                format!(", {}", new.text())
+            } else {
+                String::new()
+            }
         );
+        let badge = new_in.first().filter(|_| new.is_some()).map(|first| {
+            let first = *first;
+            let called = self.model.channel_name(first);
+            // Not a stop for Tab: in the list, Space does this.
+            part(
+                format!("channel-{id}-new"),
+                Role::Button,
+                format!("{} in {called}, go there", new.text()),
+            )
+            .flex_none()
+            .h(px(20.))
+            .min_w(px(20.))
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(10.))
+            .bg(rgb(COBALT))
+            .text_color(rgb(PALE))
+            .text_size(px(12.))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(COBALT_LIGHT)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.look_at(first, window, cx);
+                // Not also a click on the channel.
+                cx.stop_propagation();
+            }))
+            .child(new.short())
+        });
         part(format!("channel-{id}"), Role::TreeItem, label)
             .when_some(open, |line, open| line.aria_expanded(open))
             .h(px(32.))
@@ -153,9 +205,11 @@ impl View {
                 None => div().size(px(26.)).flex_none().into_any_element(),
             })
             .child(div().flex_1().min_w_0().truncate().child(name))
+            .children(badge)
             .child(
                 div()
                     .flex_none()
+                    .pl(px(6.))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(rgb(if ours { COBALT } else { INK_SOFT }))
                     .child(people.to_string()),
@@ -211,7 +265,7 @@ impl View {
         }
     }
 
-    fn channel_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn channel_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.model.rows(&self.folded);
         let Some(index) = self.cursor_in(&rows) else {
             return;
@@ -242,6 +296,13 @@ impl View {
                 .rposition(|above| above.depth < row.depth)
                 .unwrap_or(index),
             ("right", ..) => index,
+            // Its chat. Nobody has to go in there for that.
+            ("space", Item::Channel(id), open) if !event.is_held => {
+                let new = self.model.new_inside(id);
+                let first = new.first().filter(|_| open == Some(false));
+                self.look_at(first.copied().unwrap_or(id), window, cx);
+                index
+            }
             ("enter", ..) if !event.is_held => {
                 self.join(cx);
                 index

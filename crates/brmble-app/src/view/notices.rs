@@ -9,7 +9,7 @@ use super::pages::other_button;
 use super::part::{Part, part};
 use super::scroll::SHORT;
 use crate::link::Intent;
-use crate::notice::{Act, Notice};
+use crate::notice::{Act, ChatTrouble, Notice};
 use crate::words::{clean, start};
 
 /// Four lines.
@@ -73,6 +73,12 @@ impl View {
                                     this.show_settings(true, window, cx);
                                 }
                                 Act::TryKey => this.send(Intent::TryKey, cx),
+                                Act::TryChat => this.send(Intent::RetryChat, cx),
+                                Act::TrustChat => {
+                                    if let Notice::Chat(ChatTrouble::Certificate(new)) = &seen {
+                                        this.send(Intent::TrustChat(*new), cx);
+                                    }
+                                }
                                 Act::Close => this.send(Intent::Close(seen.clone()), cx),
                             }))
                     }),

@@ -383,8 +383,13 @@ impl Chat {
 
     /// The user scrolled to the start of what is there.
     pub fn older(&mut self, conversation: &Conversation) {
-        if let Some(place) = self.place_mut(conversation) {
-            place.wants_older = place.room.older().is_some();
+        let Some(place) = self.place_mut(conversation) else {
+            return;
+        };
+        let before = place.wants_older;
+        place.wants_older = place.room.older().is_some();
+        if place.wants_older != before {
+            self.changed.insert(conversation.clone());
         }
     }
 
@@ -535,6 +540,26 @@ impl Chat {
     pub fn has_older(&self, conversation: &Conversation) -> bool {
         self.place(conversation)
             .is_some_and(|place| place.room.has_older())
+    }
+
+    /// Nothing was written before the first of [`Chat::lines`]. Without older ones and without this, they are lost.
+    pub fn begins_here(&self, conversation: &Conversation) -> bool {
+        self.place(conversation)
+            .is_some_and(|place| place.room.is_whole())
+    }
+
+    /// After [`Chat::older`], until they are here.
+    pub fn waits_for_older(&self, conversation: &Conversation) -> bool {
+        self.place(conversation)
+            .is_some_and(|place| place.wants_older && place.room.has_older())
+    }
+
+    /// The id of the last of [`Chat::lines`], also of a conversation that nobody looks at.
+    pub fn newest(&self, conversation: &Conversation) -> Option<&str> {
+        let place = self.place(conversation)?;
+        let is_shown = |entry: &&Entry| matches!(entry.what, What::Deleted | What::Message { .. });
+        let newest = place.room.entries().filter(is_shown).last();
+        newest.map(|entry| entry.id.as_str())
     }
 
     pub fn outgoing(&self) -> &[Outgoing] {
@@ -856,6 +881,7 @@ impl Chat {
                 {
                     place.wants_older = false;
                     place.room.lose_older(from);
+                    self.changed.insert(place.conversation.clone());
                 }
             }
             _ => return self.again(now, &request, None),

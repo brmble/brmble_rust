@@ -40,6 +40,10 @@ use crate::notice::Notice;
 use crate::sound::{self, Devices, KeptDevice, Lister, Side, Watch};
 use crate::words::{self, Offline};
 
+mod kept;
+
+use kept::Kept as KeptChat;
+
 /// How long a round waits for an intent while something goes on.
 const BUSY: Duration = Duration::from_millis(20);
 /// And otherwise. It is still a sign of life in time.
@@ -126,6 +130,8 @@ struct State {
     /// The user trusts this certificate, also if that was not saved.
     trusted: Option<Fingerprint>,
     call: Option<Call>,
+    /// The user looks at the chat of this channel, and not at that of ours.
+    looked: Option<u32>,
     /// What the user wants. The next call starts with it.
     muted: bool,
     deafened: bool,
@@ -171,6 +177,7 @@ struct Call {
     voice: brmble_client::call::Call,
     events: Events,
     texts: Texts,
+    kept: KeptChat,
     /// How many texts got lost, as far as the model knows.
     missed: u64,
     devices: mpsc::Receiver<(Direction, DeviceEvent)>,
@@ -256,6 +263,7 @@ impl Line {
 #[derive(Debug, PartialEq)]
 enum Follow {
     Pin(Fingerprint),
+    Welcome(String),
     Arrived,
     /// The server said something about this user.
     Person(u32),
@@ -280,6 +288,7 @@ impl State {
             typed: None,
             trusted: None,
             call: None,
+            looked: None,
             muted: false,
             deafened: false,
             pressed: false,
@@ -355,6 +364,7 @@ impl State {
         }
         let more = self.read_events(now);
         self.read_texts();
+        self.follow_chat(now);
         self.tell_levels(now);
         self.list_devices(now);
         self.read_choice(now);
@@ -367,13 +377,18 @@ impl State {
             let Some(event) = call.events.try_recv() else {
                 return false;
             };
+            let is_lost = matches!(event, Event::Offline { .. });
             let place = self.login.as_ref().map(|login| &login.server);
             match apply(&mut self.model, &mut call.line, place, event, now) {
                 Some(Follow::Pin(certificate)) => self.pin(certificate),
+                Some(Follow::Welcome(text)) => self.welcome(&text, now),
                 Some(Follow::Arrived) => self.arrived(),
                 Some(Follow::Person(session)) => self.greet(session),
                 Some(Follow::Drop) => self.hang_up(),
                 None => {}
+            }
+            if is_lost {
+                self.lose_chat(now);
             }
             if now.elapsed() > READING {
                 return true;
@@ -410,6 +425,9 @@ impl State {
     }
 
     fn say(&mut self, channel: u32, to: Option<Person>, words: String) {
+        if to.is_none() && self.say_to_server(channel, &words) {
+            return;
+        }
         let online = self.model.stage == Stage::Online;
         let call = self.call.as_ref().filter(|_| online);
         let target = match &to {
@@ -659,7 +677,19 @@ impl State {
                 }
                 self.complain(saved.err());
             }
-            Done::Opened { .. } | Done::Pinned { .. } | Done::Trusted { .. } => {}
+            Done::ChatPinned {
+                attempt,
+                presented,
+                trusted,
+            } if attempt == self.attempt => match trusted {
+                Ok(trusted) if trusted == presented => {}
+                Ok(_) => self.doubt_chat(),
+                Err(problem) => self.complain(Some(problem)),
+            },
+            Done::Opened { .. }
+            | Done::Pinned { .. }
+            | Done::ChatPinned { .. }
+            | Done::Trusted { .. } => {}
             Done::Saved(saved) => self.complain(saved.err()),
             Done::TakenOver(Ok((kept, missing))) => {
                 self.take(kept);
@@ -811,6 +841,7 @@ impl State {
         self.attempt += 1;
         self.typed = None;
         self.trusted = None;
+        self.looked = None;
         self.hang_up();
         clear(&mut self.model, stage);
     }
@@ -820,7 +851,7 @@ impl State {
     fn hang_up(&mut self) {
         self.sound.asked = None;
         self.pressed = false;
-        let Some(call) = self.call.take() else {
+        let Some(mut call) = self.call.take() else {
             return;
         };
         call.voice.disconnect();
@@ -829,7 +860,14 @@ impl State {
             .store(call.voice.closed_without_answer(), Relaxed);
         let thread = thread::Builder::new().name("brmble-leave".into());
         // Without a thread the call ends right here, and that takes a moment.
-        self.leaving.extend(thread.spawn(move || drop(call)));
+        let chat = call.kept.take();
+        self.leaving.extend(thread.spawn(move || {
+            drop(call);
+            // It tells the server what was read. The devices do not have to wait for that.
+            if let Some(chat) = chat {
+                chat.close();
+            }
+        }));
     }
 
     /// `account` is what the user answered about this server.
@@ -853,6 +891,11 @@ impl State {
         let Some(login) = &self.login else {
             return;
         };
+        let kept = KeptChat::new(
+            access.identity.clone(),
+            login.name.clone(),
+            access.chat_certificate,
+        );
         let config = ClientConfig {
             server: login.server.clone(),
             identity: access.identity,
@@ -882,6 +925,7 @@ impl State {
                     voice,
                     events,
                     texts,
+                    kept,
                     missed: 0,
                     devices,
                     key: KeyWatch::default(),
@@ -934,6 +978,7 @@ impl State {
 
     /// The server accepted us, so now it is worth to remember how.
     fn arrived(&mut self) {
+        self.find_no_chat();
         let people: Vec<u32> = self.model.users.keys().copied().collect();
         for session in people {
             self.greet(session);
@@ -986,6 +1031,8 @@ impl State {
                 words: Words(words),
                 ..
             } => self.say(channel, to, words),
+            Intent::SayAgain(number) if self.say_to_server_again(number) => {}
+            Intent::TakeBack(number) if self.take_back_from_server(number) => {}
             Intent::SayAgain(number) => {
                 let back = Arc::make_mut(&mut self.model.chat).take_back(number);
                 if let Some((channel, to, words)) = back {
@@ -995,9 +1042,11 @@ impl State {
             Intent::TakeBack(number) => {
                 Arc::make_mut(&mut self.model.chat).take_back(number);
             }
-            Intent::Read { channel, number } => {
-                Arc::make_mut(&mut self.model.chat).read(channel, number);
-            }
+            Intent::Read { channel, number } => self.read(channel, number),
+            Intent::LookAt(channel) => self.looked = channel,
+            Intent::Older(channel) => self.older(channel),
+            Intent::RetryChat => self.retry_chat(),
+            Intent::TrustChat(shown) => self.trust_chat(shown, Instant::now()),
             Intent::OldAccount(true) => {
                 self.model.stage = Stage::Starting;
                 self.files.send(Job::TakeOver(self.kept.clone()));
@@ -1351,7 +1400,8 @@ fn apply(
             line.tunnel.get_or_insert(now);
         }
         Event::Route(Route::Udp) => line.tunnel = None,
-        Event::BandwidthLimit(_) | Event::Copies(_) | Event::Welcome(_) => {}
+        Event::Welcome(text) => return Some(Follow::Welcome(text)),
+        Event::BandwidthLimit(_) | Event::Copies(_) => {}
         Event::TextSent(id) => Arc::make_mut(&mut model.chat).answer(id, Sending::Sent),
         Event::TextNotSent { id, error } => {
             Arc::make_mut(&mut model.chat).answer(id, Sending::Failed(error));

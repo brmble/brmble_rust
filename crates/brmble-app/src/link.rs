@@ -68,6 +68,14 @@ pub enum Intent {
         channel: u32,
         number: u64,
     },
+    /// The user looks at the chat of this channel, or with `None` at that of the one we are in.
+    LookAt(Option<u32>),
+    /// He is at the start of what is there of this channel.
+    Older(u32),
+    /// Asks the chat of the server once more.
+    RetryChat,
+    /// Trusts the other certificate of the chat that the user saw.
+    TrustChat(Fingerprint),
     /// Whether the account of the old client comes along.
     OldAccount(bool),
     Connect(Login, Password),
@@ -128,6 +136,9 @@ enum Kind {
     Say(u64),
     Line(u64),
     Read(u32),
+    LookAt,
+    Older(u32),
+    Chat,
     Mute,
     Deafen,
     Talk,
@@ -153,6 +164,9 @@ impl Intent {
             Self::Say { number, .. } => Kind::Say(*number),
             Self::SayAgain(number) | Self::TakeBack(number) => Kind::Line(*number),
             Self::Read { channel, .. } => Kind::Read(*channel),
+            Self::LookAt(_) => Kind::LookAt,
+            Self::Older(channel) => Kind::Older(*channel),
+            Self::RetryChat | Self::TrustChat(_) => Kind::Chat,
             Self::Mute(_) => Kind::Mute,
             Self::Deafen(_) => Kind::Deafen,
             Self::Press | Self::Release => Kind::Talk,

@@ -7,7 +7,7 @@ use brmble_client::call::Level;
 use brmble_client::talk_key::{KeyKind, Why};
 use brmble_client::{Channel, Fingerprint, ROOT_CHANNEL, ServerAddress, User, VoiceBlocked};
 
-use crate::chat::{Chat, Person};
+use crate::chat::{Chat, New, Person};
 use crate::key::{self, Choice, KeyNow};
 use crate::notice::Notice;
 use crate::words::{Offline, clean, shown};
@@ -452,10 +452,29 @@ impl Model {
             .collect()
     }
 
-    /// How many messages in our channel the user did not see.
-    pub fn new_messages(&self) -> usize {
-        let channel = self.own_channel();
-        channel.map_or(0, |channel| self.chat.new_in(channel))
+    /// How many messages the user did not see, in all channels together.
+    pub fn new_messages(&self) -> New {
+        self.chat.all_new()
+    }
+
+    /// The channels with something new among this one and those in it, this one first.
+    pub fn new_inside(&self, channel: u32) -> Vec<u32> {
+        let is_inside = |id: &u32| {
+            let mut around = Some(*id);
+            // Channels can be in a circle.
+            for _ in 0..=self.channels.len() {
+                match around {
+                    Some(id) if id == channel => return true,
+                    Some(id) => around = self.channels.get(&id).and_then(|it| it.parent),
+                    None => return false,
+                }
+            }
+            false
+        };
+        let new = self.chat.new_channels().into_iter();
+        let mut new: Vec<_> = new.filter(is_inside).collect();
+        new.sort_by_key(|id| *id != channel);
+        new
     }
 
     pub fn server_name(&self) -> String {
@@ -631,6 +650,8 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
+    use brmble_client::{ReceivedText, TextFrom, TextPlace};
+
     use super::*;
     use crate::notice::Trouble;
 
@@ -1033,5 +1054,22 @@ mod tests {
             .channels
             .insert(30_001, channel("Round", Some(30_000), 0));
         assert_eq!(model.rows(&BTreeSet::new()).len(), 20_000);
+
+        // Something new in each of these places.
+        let chat = Arc::make_mut(&mut model.chat);
+        for id in [30_001, 19_999, 5] {
+            chat.enter(id);
+            chat.receive(ReceivedText {
+                from: TextFrom::Server,
+                place: TextPlace::Private,
+                text: "hello".into(),
+                pictures: 0,
+                cut: false,
+            });
+        }
+        assert_eq!(model.new_inside(5), [5, 19_999]);
+        assert_eq!(model.new_inside(6), [19_999]);
+        assert_eq!(model.new_inside(30_000), [30_001]);
+        assert_eq!(model.new_messages().count, 3);
     }
 }

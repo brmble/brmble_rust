@@ -1,6 +1,7 @@
 //! What the window says when something goes wrong, and how it shows text from the network.
 
 use brmble_client::{ConnectionError, OfflineReason, RejectType, ServerAddress};
+use time::{OffsetDateTime, UtcOffset};
 
 /// The port of Mumble.
 pub const PORT: u16 = 64738;
@@ -33,6 +34,29 @@ pub fn start(text: &str, letters: usize) -> String {
 pub fn same_server(one: &str, other: &str) -> bool {
     one.trim() == other.trim()
         || matches!((address(one), address(other)), (Ok(one), Ok(other)) if one == other)
+}
+
+/// When something was written, for people. Both times are in milliseconds since 1970, and `zone` tells what the
+/// clock of the user is ahead at such a time. Empty for a time that no calendar has.
+pub fn when(at: u64, now: u64, zone: impl Fn(OffsetDateTime) -> UtcOffset) -> String {
+    let here = |time: u64| {
+        let time = i64::try_from(time / 1000).ok()?;
+        let time = OffsetDateTime::from_unix_timestamp(time).ok()?;
+        time.checked_to_offset(zone(time))
+    };
+    let (Some(at), Some(now)) = (here(at), here(now)) else {
+        return String::new();
+    };
+    let clock = format!("{:02}:{:02}", at.hour(), at.minute());
+    if at.date() == now.date() {
+        clock
+    } else if Some(at.date()) == now.date().previous_day() {
+        format!("yesterday {clock}")
+    } else if at.year() == now.year() {
+        format!("{} {} {clock}", at.day(), at.month())
+    } else {
+        format!("{} {} {}, {clock}", at.day(), at.month(), at.year())
+    }
 }
 
 /// With a large first letter: "F13", "Space", "A".
@@ -196,6 +220,29 @@ mod tests {
     use std::io::ErrorKind;
 
     use super::*;
+
+    #[test]
+    fn a_time_says_as_much_as_somebody_needs() {
+        const HOUR: u64 = 3_600_000;
+        // 1 January 2027, 01:30 in Greenwich.
+        let now = 1_798_767_000_000;
+        let ahead = |hours| move |_| UtcOffset::from_hms(hours, 0, 0).unwrap();
+        let there = |back: u64| when(now - back * HOUR, now, ahead(1));
+        assert_eq!(there(0), "02:30");
+        assert_eq!(there(2), "00:30");
+        assert_eq!(there(3), "yesterday 23:30");
+        assert_eq!(there(27), "30 December 2026, 23:30");
+        assert_eq!(when(now - 2 * HOUR, now, ahead(0)), "yesterday 23:30");
+        let later = now + 48 * HOUR;
+        assert_eq!(when(now, later, ahead(1)), "1 January 02:30");
+        // Whoever writes can choose any time.
+        assert_eq!(when(now, 0, ahead(1)), "1 January 2027, 02:30");
+        assert_eq!(when(0, now, ahead(-12)), "31 December 1969, 12:00");
+        for wild in [u64::MAX, 253_402_300_799_000, 1 << 62] {
+            when(wild, now, ahead(14));
+            when(now, wild, ahead(14));
+        }
+    }
 
     #[test]
     fn an_address_with_and_without_a_port() {

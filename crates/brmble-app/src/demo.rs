@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use brmble_client::call::fake::{Fake, RealTime, Spec};
 use brmble_client::call::{Backend, Connection, Direction, Level};
+use brmble_client::chat as service;
 use brmble_client::talk_key::{KeyKind, Why};
 use brmble_client::{
     Author, Channel, ConnectionError, Fingerprint, OfflineReason, ROOT_CHANNEL, ReceivedText,
@@ -14,7 +15,7 @@ use brmble_client::{
 };
 use futures::channel::mpsc::Receiver;
 
-use crate::chat::{Chat, Person, Sending};
+use crate::chat::{Chat, Keeper, Person, Sending};
 use crate::key::{Choice, KeyNow, Unchosen};
 use crate::link::{Back, Closed, Front, Intent, Words, link};
 use crate::model::{
@@ -72,10 +73,12 @@ pub enum Scene {
     Notices,
     /// People wrote something, and two messages are new.
     Chat,
+    /// The server keeps what people write, and there is something new in other channels too.
+    History,
 }
 
 impl Scene {
-    pub const ALL: [(&str, Self); 23] = [
+    pub const ALL: [(&str, Self); 24] = [
         ("ready", Self::Ready),
         ("sending", Self::Sending),
         ("muted", Self::Muted),
@@ -99,6 +102,7 @@ impl Scene {
         ("kicked", Self::Kicked),
         ("notices", Self::Notices),
         ("chat", Self::Chat),
+        ("history", Self::History),
     ];
 
     pub fn named(name: &str) -> Option<Self> {
@@ -222,6 +226,7 @@ impl Scene {
                 ];
             }
             Self::Chat => model.chat = Arc::new(conversation()),
+            Self::History => model.chat = Arc::new(history()),
             _ => {}
         }
         if let Some(rook) = model.users.get_mut(&ROOK) {
@@ -379,6 +384,52 @@ fn conversation() -> Chat {
         }),
         ..theirs("Pike", "Can I come along?")
     });
+    chat
+}
+
+/// What a server keeps of three channels.
+fn history() -> Chat {
+    const HOUR: u64 = 3_600_000;
+    /// 20 December 2026, 18:00 in Greenwich.
+    const START: u64 = 1_797_789_600_000;
+    let mut chat = Chat::default();
+    chat.enter(2);
+    chat.set_keeper(Keeper::Server { works: true });
+    let texts = [
+        ("Fennel", "The bridge is closed. We go around it tomorrow"),
+        ("You", "Good. I bring the map"),
+        ("Tilde", "Who has the key of the boat?"),
+        ("Juno", "I do"),
+    ];
+    let line = |number: usize| {
+        let (name, text) = texts[number % texts.len()];
+        service::Line {
+            id: format!("${number}"),
+            at: START + 5 * HOUR * number as u64,
+            user: None,
+            name: Some(name.into()),
+            is_ours: name == "You",
+            text: (number != 6).then(|| text.into()),
+            is_cut: false,
+            is_edited: number == 8,
+            reply_to: None,
+        }
+    };
+    for (channel, count, new) in [(1, 30, 12), (2, 24, 3), (3, 4, 0)] {
+        let first = (new > 0).then(|| format!("${}", count - new));
+        let view = service::View {
+            lines: (0..count).map(line).collect(),
+            unread: service::Unread {
+                count: new,
+                more: false,
+                first,
+            },
+            newest: Some(format!("${}", count - 1)),
+            is_start: true,
+            ..service::View::default()
+        };
+        chat.set_history(channel, Some(&view));
+    }
     chat
 }
 
@@ -565,6 +616,8 @@ impl World {
             Intent::Read { channel, number } => {
                 Arc::make_mut(&mut model.chat).read(channel, number);
             }
+            // All that there is of the chat is here from the start.
+            Intent::LookAt(_) | Intent::Older(_) | Intent::RetryChat | Intent::TrustChat(_) => {}
             Intent::OldAccount(_) => self.disconnect(),
             Intent::Connect(login, _) | Intent::Again(login) => self.connect(login, now),
             Intent::Retry | Intent::UseAccount(_) => self.connect(self.login.clone(), now),

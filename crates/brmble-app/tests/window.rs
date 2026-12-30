@@ -228,6 +228,7 @@ fn the_window_shows_every_scene() {
             "Voice takes the slower way (TCP)",
         ),
         ("chat", "show-chat", "Chat, 2 new"),
+        ("history", "show-chat", "Chat, 3 new"),
     ];
     assert_eq!(
         scenes.map(|(name, ..)| name),
@@ -274,6 +275,16 @@ fn the_window_shows_every_scene() {
         app.wait_for("message-8", "You: On my way");
         app.ask(&["wait-idle"]);
         app.picture(&folder.join(format!("chat-sent-{size}.png")));
+
+        let app = App::open("history", size);
+        app.ask(&["click", "show-chat"]);
+        app.wait_for("chat-new", "New from here");
+        app.ask(&["wait-idle"]);
+        app.picture(&folder.join(format!("history-{size}.png")));
+        app.ask(&["click", "channel-1-new"]);
+        app.wait_for("chat-back", "Back to Deep Dive");
+        app.ask(&["wait-idle"]);
+        app.picture(&folder.join(format!("history-elsewhere-{size}.png")));
     }
 }
 
