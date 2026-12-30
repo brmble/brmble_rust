@@ -21,6 +21,7 @@ env:
   # With the version in Cargo.toml. The build compares them.
   NAME: v0.1.0-${{ github.event_name == 'workflow_dispatch' && 'test' || 'pr' }}.${{ github.run_number }}
 
+# Every action is fixed to one commit, because a tag can be moved to other code.
 jobs:
   build:
     runs-on: windows-latest
@@ -47,7 +48,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
 
@@ -158,7 +159,7 @@ jobs:
           if (-not $app.WaitForExit(10000)) { throw 'It goes on without a window' }
           if ($app.ExitCode -ne 0) { throw "It ended with code $($app.ExitCode)" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release
           path: out/
@@ -175,7 +176,6 @@ jobs:
     environment: release
     permissions: {}
     steps:
-      # Both actions are fixed to one commit here, because a tag can be moved.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release
@@ -216,10 +216,10 @@ jobs:
     timeout-minutes: 10
     permissions: {}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: signed
       - run: |
@@ -258,10 +258,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: signed
       - env:

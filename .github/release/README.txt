@@ -30,8 +30,9 @@ downloaded by hand, as before.
   as with every page that you open there. Brmble sends nothing else about you. Windows can also ask the company that
   made GitHub's certificate whether that is still good, and then they see your address too.
   To switch this off: "New versions of Brmble" in the settings.
-- Nothing is downloaded before you click "Update", and nothing is replaced before you click "Restart". During a call
-  Brmble only says that there is something. If you connect during the download, it stops.
+- By itself, Brmble only gets the list of versions and a small signed file about the newest one, also during a call. The
+  new version itself is not downloaded before you click "Update", and nothing is replaced before you click "Restart".
+  During a call you cannot click that. If you connect during the download, it stops.
 - Brmble only takes a file that we signed.
 - If you have two copies of Brmble in one folder, update only one of them at a time.
 - If the new version does not start, the old one comes back by itself and says so.

@@ -158,16 +158,27 @@ fn only_one_step_sees_the_key() {
         assert!(job.contains(part), "{part}");
     }
     assert!(!job.contains("checkout"));
-    // A tag can be moved to other code.
-    let mut actions = job
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("- uses: "));
-    let is_fixed = |action: &str| {
-        let commit = action.split(['@', ' ']).nth(1).unwrap_or_default();
-        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
-    };
-    assert!(actions.all(is_fixed), "{job}");
     // Nothing is published that the program itself did not check.
     assert!(workflow.contains("\n  publish:\n    needs: verify\n"));
     assert!(workflow.contains("\n  verify:\n    needs: sign\n"));
+}
+
+/// A tag can be moved to other code. `build` makes what is signed, and `publish` may change the repository, so this is about
+/// all jobs.
+#[test]
+fn every_action_is_fixed_to_a_commit() {
+    let workflow = workflow();
+    let lines = workflow
+        .lines()
+        .map(|line| line.trim_start_matches([' ', '-']));
+    let actions: Vec<_> = lines
+        .filter_map(|line| line.strip_prefix("uses:"))
+        .collect();
+    assert_eq!(actions.len(), workflow.matches("uses:").count());
+    assert!(actions.len() > 5, "{actions:?}");
+    for action in actions {
+        let commit = action.split(['@', ' ']).nth(2).unwrap_or_default();
+        let is_commit = commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+        assert!(is_commit, "{action}");
+    }
 }

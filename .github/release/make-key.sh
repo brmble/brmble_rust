@@ -17,18 +17,22 @@ stop() { echo "Nothing was made: $*" >&2; exit 1; }
 command -v openssl > /dev/null || stop "there is no openssl here. Start this with the bash of Git for Windows"
 command -v gh > /dev/null || stop "there is no gh here"
 
-# The place has to be closed before the key goes in.
-place=$(gh api "repos/$repo/environments/release") || stop "$repo has no environment 'release' yet"
-rules=$(gh api "repos/$repo/environments/release" --jq '[.protection_rules[].type] | join(" ")')
+# The place has to be closed before the key goes in: it asks somebody, and only the branch main gets there. A tag can be
+# called main too.
+place="repos/$repo/environments/release"
+rules=$(gh api "$place" --jq '[.protection_rules[].type] | join(" ")') || stop "$repo has no environment 'release' yet"
 [[ " $rules " == *" required_reviewers "* ]] || stop "the environment asks nobody for a click"
-branches=$(gh api "repos/$repo/environments/release/deployment-branch-policies" --jq '[.branch_policies[].name] | join(" ")') ||
-  stop "the environment is open for every branch"
-[ "$branches" = main ] || stop "the environment is open for: ${branches:-every branch}"
-unset place
+open=$(gh api "$place/deployment-branch-policies" --jq '[.branch_policies[] | "\(.type) \(.name)"] | join(", ")') ||
+  stop "GitHub does not say for which branches the environment is open"
+[ "$open" = "branch main" ] ||
+  stop "the environment has to be open for the branch main alone. It is open for: ${open:-everything}"
 
-# A new key makes every program out there unable to update. So it never takes the place of one that is there.
-there=$(gh secret list --repo "$repo" --env release --json name --jq '.[].name') || stop "GitHub does not say which secrets it has"
-grep -qx "$name" <<< "$there" && stop "$name is there already. Ask before you replace it"
+# A new key makes every program out there unable to update. So it never takes the place of one that is there. "all" shows
+# that GitHub answered, also if there is no secret at all.
+there=$(gh api "$place/secrets?per_page=100" --jq '[.secrets[].name, "all"] | join(" ")') ||
+  stop "GitHub does not say which secrets it has"
+[[ "$there" == *all ]] || stop "GitHub does not say which secrets it has"
+[[ " $there " != *" $name "* ]] || stop "$name is there already. Ask before you replace it"
 
 secret=$(openssl genpkey -algorithm ed25519)
 public=$(printf '%s\n' "$secret" | openssl pkey -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
