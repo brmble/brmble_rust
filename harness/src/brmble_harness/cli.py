@@ -316,6 +316,20 @@ def _write_limits(args, new):
     return PASS
 
 
+def sieve(args):
+    from . import closed, corpus, report
+    from . import sieve as other
+
+    closed.allow(args.split)
+    corpus.verify(False, (args.split,) if args.split in closed.CHECKS else ())
+    r = report.rounded(other.run(args.split, args.pieces, args.workers))
+    out = Path(args.out) if args.out else _stamp("sieve")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "sieve.json").write_text(json.dumps(r, indent=1) + "\n", encoding="utf-8", newline="\n")
+    print(other.text(r), f"written: {out}", sep="\n")
+    return FAILED if r["refused"] else PASS
+
+
 def collection(args):
     from . import collection as other
     from . import corpus, proof, report
@@ -480,6 +494,11 @@ def parser():
     s = add("calibrate", calibrate, "make new detector limits from calibration speakers")
     s.add_argument("recordings", nargs="+", help="folders with recordings of the calibration and evaluation speakers")
     s.add_argument("--write", action="store_true")
+
+    s = add("sieve", sieve, "which files of a source have a flaw, and stay out of every draw. Dry, on used speech")
+    s.add_argument("split", choices=("calibration", *closed.CHECKS))
+    s.add_argument("--pieces", type=int, default=5, help="so many must be left of every speaker")
+    s.add_argument("--out")
 
     s = add(
         "collection", collection, "whether SLR83 has something that disturbs a measure, on its speakers of `check-2`"

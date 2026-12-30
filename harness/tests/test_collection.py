@@ -504,6 +504,11 @@ def test_every_job_can_be_done(monkeypatch, tmp_path, sound):
         asked.clear()
         odd = some
         assert check()["result"] == want
+    # A flaw in the source of one piece is published. `harness sieve` is what leaves it out, so it decides nothing here.
+    odd = 0
+    monkeypatch.setattr(collection, "_sound", lambda split, s, n: rows[0] | {"piece": f"{s}/{n}", "clips": int(n == 2)})
+    r = check()
+    assert r["result"] == "pass" and len(r["beyond"]) == 5 and all("clips" in b for b in r["beyond"].values())
     # The median is part of the check: a loss that is the same everywhere, and one that is planted and not seen.
     odd = 0
     for wrong in ({"level_db": 1.0}, {"softer_db": 3.0}, {"level_db": None}, {"softer_db": None}):

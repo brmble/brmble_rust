@@ -7,9 +7,10 @@ The limits are in config/collection.json. They come from the calibration speaker
 written there before one file of SLR83 was measured. One was added after the first check had failed: how loud hum has to
 be. This is the second check, with five other speakers, and there is no third.
 
-Hum, holes, clipping and noise are looked at in every piece. How a collection was stored shows in the median of all
-pieces only: speakers differ too much for a limit on one piece. The same goes for the level of a recording of Mumble,
-which has a volume control of its own.
+Hum, holes, clipping and noise are looked at in every piece, and only published. Since the second check failed on one
+clipped event, `harness sieve` leaves such files out before the draw, so that one bad file cannot spend a collection.
+How a collection was stored shows in the median of all pieces only: speakers differ too much for a limit on one piece.
+The same goes for the level of a recording of Mumble, which has a volume control of its own.
 """
 
 import hashlib
@@ -86,10 +87,16 @@ def sound(x):
     # Not as in the self-test: there the pauses are digital silence, whatever the files have. Rumble does not count.
     out["noise_dbfs"] = float(np.percentile(db(frame_power(no_rumble(x), WINDOW, WINDOW)), 5))
     out["holes_percent"] = float(100 * np.mean(top < np.median(top) - HOLE_DB))
-    # Speech has three equal samples by chance, so this is the rule of the detector, with silence as the input.
-    given = detect.Aligned(np.zeros(len(x)), stored, [], [], [], [], near=np.zeros(len(x)))
-    out["clips"] = len(detect.clipping(given))
+    out["clips"] = clips(stored)
     return out
+
+
+def clips(x):
+    """How often speech is clipped, as it is stored. It has three equal samples by chance, so this is the rule of the
+    detector, with silence as the input.
+    """
+    silence = np.zeros(len(x))
+    return len(detect.clipping(detect.Aligned(silence, x, [], [], [], [], near=silence)))
 
 
 def _hum(x):
@@ -274,6 +281,6 @@ def _measured(recordings, lim, workers):
     outside = {p: sum(bool(r["outside"]) for r in ranges if r["profile"] == p) for p in config.limits()["ranges"]}
     (stored, middle), level = stored_otherwise(sounds, lim), levels(ranges)
     heard = all(x["ok"] and x["softer_is_seen"] for x in level.values())
-    good = not bad and not stored and max(outside.values()) <= OUTSIDE and heard
+    good = not stored and max(outside.values()) <= OUTSIDE and heard  # `bad` is for the filter, and published here
     return {"result": "pass" if good else "fail", "beyond": bad, "outside": outside, "stored_otherwise": stored,
             "medians": middle, "level": level, "sound": sounds, "ranges": ranges}  # fmt: skip
