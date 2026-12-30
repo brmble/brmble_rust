@@ -197,7 +197,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.release }}
           merge-multiple: true
@@ -267,7 +267,7 @@ jobs:
           for number in "$RELEASE"; do
             [[ "$number" =~ ^[0-9]+$ ]] || exit 1
           done
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.release }}
           merge-multiple: true
@@ -318,21 +318,24 @@ jobs:
           for number in "$RELEASE" "$SIGNED"; do
             [[ "$number" =~ ^[0-9]+$ ]] || exit 1
           done
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.release }}
           merge-multiple: true
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.sign.outputs.signed }}
           merge-multiple: true
+          path: signed
       - run: |
+          $signed = Get-ChildItem signed -Recurse -Force -Name
+          if ("$signed" -ne "Brmble-$env:NAME.update") { throw "There has to be one signed file, and not: $signed" }
           $user = "$env:RUNNER_TEMP/user"
           New-Item -ItemType Directory "$user/Local/Brmble Voice", "$user/Roaming" | Out-Null
           Expand-Archive "Brmble-$env:NAME.zip" "$user/Brmble"
           $program = "$user/Brmble/Brmble.exe"
           $check = Start-Process $program -PassThru -Wait -RedirectStandardError said.txt `
-            -ArgumentList '--check-update', "Brmble-$env:NAME.update", "Brmble-$env:NAME.zip"
+            -ArgumentList '--check-update', "signed/Brmble-$env:NAME.update", "Brmble-$env:NAME.zip"
           if ($check.ExitCode -ne 0) { throw "It would not take this update: $(Get-Content -Raw said.txt)" }
 
           $env:LOCALAPPDATA = "$user/Local"
@@ -371,18 +374,22 @@ jobs:
           for number in "$RELEASE" "$SIGNED" "$SETUP"; do
             [[ "$number" =~ ^[0-9]+$ ]] || exit 1
           done
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          artifact-ids: ${{ needs.build.outputs.release }}
-          merge-multiple: true
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          artifact-ids: ${{ needs.sign.outputs.signed }}
-          merge-multiple: true
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      # In folders of their own, so that none can replace a file of another one. The one from the job with a program of
+      # others comes first. Up to v6 of this action, a name like "a/../../b" in the download could still leave its folder.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.installer.outputs.setup }}
           merge-multiple: true
+          path: setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.release }}
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.signed }}
+          merge-multiple: true
+          path: signed
       # The test crates/brmble-update/tests/release.rs runs these lines too, with a GitHub that is not there.
       - name: Publish
         env:
@@ -390,10 +397,21 @@ jobs:
           GH_REPO: ${{ github.repository }}
           MADE_FROM: ${{ needs.installer.outputs.made-from }}
         run: |
-          sha256sum --check "Brmble-$NAME.zip.sha256" Brmble-Setup.exe.sha256
+          zip="Brmble-$NAME.zip" update="signed/Brmble-$NAME.update" setup=setup/Brmble-Setup.exe
+          if [ "$(ls -A signed)" != "Brmble-$NAME.update" ] ||
+            [ "$(ls -A setup)" != "$(printf '%s\n' Brmble-Setup.exe Brmble-Setup.exe.sha256)" ]; then
+            echo "::error::There has to be one signed file, and the installer with its hash. Nothing else"
+            exit 1
+          fi
+          sha256sum --check "$zip.sha256"
+          # Not --check, which believes whatever name is in the file.
+          if [ "$(cat "$setup.sha256")" != "$(sha256sum < "$setup" | cut -d ' ' -f 1)  Brmble-Setup.exe" ]; then
+            echo "::error::Brmble-Setup.exe is not the file that its hash is about"
+            exit 1
+          fi
           # The program checked the signature. This is about these files still being the same ones.
-          hash=$(sha256sum < "Brmble-$NAME.zip" | cut -d ' ' -f 1)
-          if ! grep -qx "sha256 $hash" "Brmble-$NAME.update" || ! grep -qx "version ${NAME#v}" "Brmble-$NAME.update"; then
+          hash=$(sha256sum < "$zip" | cut -d ' ' -f 1)
+          if ! grep -qx "sha256 $hash" "$update" || ! grep -qx "version ${NAME#v}" "$update"; then
             echo "::error::Brmble-$NAME.update is not about this zip"
             exit 1
           fi
@@ -408,8 +426,7 @@ jobs:
             exit 1
           fi
           if ! gh release create "$NAME" --verify-tag --prerelease --title "Brmble $NAME" \
-            --notes-file README.txt Brmble-Setup.exe Brmble-Setup.exe.sha256 \
-            "Brmble-$NAME.zip" "Brmble-$NAME.zip.sha256" "Brmble-$NAME.update"; then
+            --notes-file README.txt "$setup" "$setup.sha256" "$zip" "$zip.sha256" "$update"; then
             echo "::error::The tag $NAME is there, but its release is not complete. Start a new run, which takes" \
               "the next number. Then delete this tag, and its release if there is one"
             exit 1

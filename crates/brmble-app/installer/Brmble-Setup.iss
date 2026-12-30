@@ -173,7 +173,11 @@ begin
       RemovesData := MsgBox('Do you also want to remove your servers, your settings and your account?' + #13#10#13#10 +
         'Servers then do not know you any more. You cannot undo this.', mbConfirmation,
         MB_YESNO or MB_DEFBUTTON2) = IDYES;
+    // Somebody can have started Brmble while a question was open. Nothing is removed yet, and Abort works here.
+    if not IsClosedInTheEnd then
+      Abort;
   end;
-  if (CurUninstallStep = usPostUninstall) and RemovesData and (DataFolder <> '') then
+  // A copy from a zip can still have started since then. If the user does not close it, its data stay.
+  if (CurUninstallStep = usPostUninstall) and RemovesData and (DataFolder <> '') and IsClosedInTheEnd then
     DelTree(DataFolder, True, True, True);
 end;
