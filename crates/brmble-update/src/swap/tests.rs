@@ -1,8 +1,10 @@
 //! With files that are no programs. The ones with real processes are in `tests/swap.rs`.
 
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::SeqCst;
 
 use super::*;
+use crate::unpack::tests::zip_of;
 
 struct Folder(PathBuf);
 
@@ -44,7 +46,7 @@ impl Folder {
             file("licences/a", "a"),
             file(PROGRAM, "new"),
         ];
-        self.claim().unwrap().unpack(&files).unwrap()
+        self.claim().unwrap().unpack(&files, &|| true).unwrap()
     }
 }
 
@@ -205,6 +207,34 @@ fn the_old_one_comes_back_while_somebody_runs_the_new_one() {
     assert_eq!(folder.text(PROGRAM).as_deref(), Some("old"));
 }
 
+/// Somebody connects in the meantime. Then the disk is left alone after the file that is being written.
+#[test]
+fn whoever_does_not_want_it_any_more_gets_nothing() {
+    let folder = Folder::new("stopped");
+    let zip = zip_of(&[
+        ("LICENSE", b"text"),
+        (PROGRAM, b"new"),
+        ("licences/a", b"a"),
+    ]);
+    let asked = AtomicU32::new(0);
+    // Before the unpacking, before the lock, and before each of the three files.
+    for most in 0..5 {
+        asked.store(0, SeqCst);
+        let go_on = || asked.fetch_add(1, SeqCst) < most;
+        let found = prepare(&folder.program(), &zip, &go_on).map(drop);
+        assert!(matches!(found, Err(Obstacle::Stopped)), "{most}: {found:?}");
+        assert_eq!(asked.load(SeqCst), most + 1);
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1, "{most}");
+    }
+    asked.store(0, SeqCst);
+    let go_on = || asked.fetch_add(1, SeqCst) < 5;
+    let unpacked = prepare(&folder.program(), &zip, &go_on).unwrap();
+    assert!(unpacked.is_whole());
+    drop(unpacked);
+    let found = prepare(&folder.program(), b"no zip", &|| true).map(drop);
+    assert!(matches!(found, Err(Obstacle::Zip(_))), "{found:?}");
+}
+
 /// The texts of a version that never came into place.
 #[test]
 fn half_an_unpacking_changes_nothing() {
@@ -218,7 +248,10 @@ fn half_an_unpacking_changes_nothing() {
         contents: b"new".to_vec(),
     };
     let files = [file("LICENSE"), file("licences/a"), file(PROGRAM)];
-    assert!(matches!(place.unpack(&files), Err(Obstacle::Folder(_))));
+    assert!(matches!(
+        place.unpack(&files, &|| true),
+        Err(Obstacle::Folder(_))
+    ));
     assert!(tidy(&folder.program()));
     assert_eq!(
         folder.text("LICENSE").as_deref(),
@@ -397,7 +430,7 @@ fn a_lock_that_was_removed_is_no_lock() {
 #[test]
 fn copies_that_come_and_go_never_meet() {
     let folder = Folder::new("many");
-    let inside = std::sync::atomic::AtomicU32::new(0);
+    let inside = AtomicU32::new(0);
     let end = Instant::now() + Duration::from_secs(2);
     let copy = || {
         let mut count = 0;
@@ -425,6 +458,9 @@ fn nothing_is_made_where_nothing_is_to_do() {
     let folder = Folder::new("nothing");
     assert!(tidy(&folder.program()));
     assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+    // A look whether it is possible leaves nothing either.
+    assert!(is_possible(&folder.program()));
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
 }
 
 #[test]
@@ -432,6 +468,7 @@ fn only_one_copy_updates() {
     let folder = Folder::new("one");
     let unpacked = folder.unpack();
     assert!(matches!(folder.claim(), Err(Obstacle::OtherCopy)));
+    assert!(is_possible(&folder.program()));
     // A copy that starts now takes nothing away from the one that updates.
     assert!(!tidy(&folder.program()));
     assert!(unpacked.is_whole());
@@ -451,6 +488,7 @@ fn a_folder_that_is_not_ours_to_write_is_said() {
     assert!(matches!(folder.claim(), Err(Obstacle::Folder(_))));
     // Without an update there is nothing to tidy, whatever we may do in this folder.
     assert!(tidy(&folder.program()));
+    assert!(!is_possible(&folder.program()));
     assert_eq!(folder.text(FOLDER).as_deref(), Some("in the way"));
 }
 
@@ -495,7 +533,7 @@ fn a_program_keeps_the_name_that_the_user_gave_it() {
         contents: b"new".to_vec(),
     }];
     place
-        .unpack(&files)
+        .unpack(&files, &|| true)
         .unwrap()
         .place
         .exchange(WAYS[0].1)

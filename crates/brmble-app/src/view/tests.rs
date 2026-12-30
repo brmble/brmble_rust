@@ -6,6 +6,8 @@ mod chat;
 mod key;
 #[path = "tests/talk.rs"]
 mod talk;
+#[path = "tests/update.rs"]
+mod update;
 
 use std::collections::BTreeMap;
 
@@ -344,6 +346,13 @@ fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
     add("settings-close", Role::Button, "Done");
     let version = env!("CARGO_PKG_VERSION");
     add("settings-build", Role::Label, version);
+    if settings.updates.is_some() {
+        add("settings-updates", Role::RadioGroup, "New versions");
+        add("settings-updates-look", Role::RadioButton, "Look");
+        add("settings-updates-not", Role::RadioButton, "Do not");
+        let who = "GitHub then sees your network address";
+        add("settings-updates-note", Role::Label, who);
+    }
     for (kind, name, devices) in [
         ("microphone", "Microphone", &settings.microphones),
         ("loudspeaker", "Loudspeaker", &settings.loudspeakers),

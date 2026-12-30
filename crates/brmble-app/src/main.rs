@@ -10,6 +10,9 @@
 //! the feature `driver` it also has an imagined computer: it opens no microphone or loudspeaker, and
 //! listens to no keyboard. Its keys come from the standard input, see `keyboard::Imagined`. `--demo`
 //! shows a made-up scene, and then nothing is read, written or connected.
+//!
+//! `--updated-from VERSION` and `--update-failed VERSION` come from another version of the program, see
+//! `brmble_update::swap`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::process::ExitCode;
@@ -36,19 +39,29 @@ fn main() -> ExitCode {
 #[cfg(windows)]
 fn run() -> Result<(), String> {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use brmble_app::files::{Folders, HANDOVER};
     use brmble_app::model::{Model, Stage};
-    use brmble_app::{demo, link, view, worker};
+    use brmble_app::{demo, link, update, view, worker};
     use brmble_client::storage::Dpapi;
 
     let options = options(std::env::args().skip(1))?;
     let failed = |error| format!("the worker does not start: {error}");
     if let Some(scene) = options.demo {
         let (front, changes) = demo::start(scene).map_err(failed)?;
-        view::run(front, changes, options.size);
+        view::run(front, changes, options.size, || {});
         return Ok(());
     }
+    let told = options.told;
+    let begin = Arc::new(AtomicBool::new(false));
+    let shown = {
+        let begin = begin.clone();
+        move || {
+            update::is_shown(told);
+            begin.store(true, Ordering::Relaxed);
+        }
+    };
     let folders = Folders::choose(
         options.data,
         options.old_data,
@@ -63,7 +76,7 @@ fn run() -> Result<(), String> {
                 ..Model::default()
             };
             let (front, _, changes) = link::link(model, std::time::Instant::now());
-            view::run(front, changes, options.size);
+            view::run(front, changes, options.size, shown);
             return Ok(());
         }
     };
@@ -87,10 +100,14 @@ fn run() -> Result<(), String> {
         backend,
         keyboard,
         only_here: cfg!(feature = "driver"),
+        updates: update::options(told, begin),
     })
     .map_err(failed)?;
-    view::run(front, changes, options.size);
-    worker.finish();
+    view::run(front, changes, options.size, shown);
+    // Only now nothing of this version is needed any more.
+    if let Some(swap) = worker.finish() {
+        swap();
+    }
     Ok(())
 }
 
@@ -100,17 +117,22 @@ struct Options {
     old_data: Option<std::path::PathBuf>,
     demo: Option<brmble_app::demo::Scene>,
     size: (f32, f32),
+    told: brmble_app::update::Told,
 }
 
 #[cfg(windows)]
 fn options(mut arguments: impl Iterator<Item = String>) -> Result<Options, String> {
     use brmble_app::demo::Scene;
+    use brmble_app::update::Told;
+    use brmble_update::Version;
+    use brmble_update::swap::{UPDATE_FAILED, UPDATED_FROM};
 
     let mut options = Options {
         data: None,
         old_data: None,
         demo: None,
         size: (1280., 800.),
+        told: Told::default(),
     };
     while let Some(argument) = arguments.next() {
         let value = arguments
@@ -132,6 +154,9 @@ fn options(mut arguments: impl Iterator<Item = String>) -> Result<Options, Strin
                 options.size =
                     sides.ok_or_else(|| format!("{value} is not a size such as 1280x800"))?;
             }
+            // Another version wrote these. Whatever it means, the program has to start.
+            UPDATED_FROM => options.told.from = Version::read(&value),
+            UPDATE_FAILED => options.told.failed = Version::read(&value),
             _ => return Err(format!("unknown option {argument}")),
         }
     }

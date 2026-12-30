@@ -128,7 +128,7 @@ fn update(role: &Role, program: &Path, file: PathBuf, arguments: &[OsString]) ->
     ];
     let limit = Duration::from_secs(10);
     let swapped = Place::claim(program)
-        .and_then(|place| place.unpack(&files))
+        .and_then(|place| place.unpack(&files, &|| true))
         .map(|unpacked| unpacked.swap(arguments.to_vec(), role.version, new, limit));
     match swapped {
         Ok(Outcome::Runs) => "outcome the new one runs".into(),

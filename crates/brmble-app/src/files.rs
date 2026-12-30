@@ -134,6 +134,11 @@ pub struct Kept {
     pub suppress_noise: bool,
     pub key: Option<String>,
     pub people: People,
+    /// The user does not want to know about new versions. This way round, so that older settings mean that
+    /// he does.
+    pub no_update_check: bool,
+    /// The version that did not start here.
+    pub failed_update: Option<String>,
     /// Older settings are lost, and with them how the user wants to talk. So every start is muted until
     /// the user unmutes once.
     pub lost: bool,
@@ -380,6 +385,8 @@ impl Disk {
         let mut problems: Vec<_> = problem.into_iter().collect();
         let lose = |kept: &mut Kept, problems: &mut Vec<String>| {
             kept.lost = true;
+            // Maybe he had switched it off, so nobody is asked before he says that he wants it.
+            kept.no_update_check = true;
             problems.push("You are muted until you unmute yourself".into());
         };
         if !problems.is_empty() {

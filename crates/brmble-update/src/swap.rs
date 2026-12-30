@@ -31,7 +31,7 @@ use std::time::{Duration, Instant, SystemTime};
 use ring::digest::{Digest, SHA256, digest};
 
 use crate::Version;
-use crate::unpack::{self, PROGRAM};
+use crate::unpack::{self, PROGRAM, Wrong};
 
 const FOLDER: &str = "Brmble update";
 const LOCK: &str = "lock";
@@ -58,6 +58,10 @@ pub enum Obstacle {
     Folder(io::Error),
     /// Another copy of the program updates, or still runs from the old file.
     OtherCopy,
+    /// What was signed cannot be used.
+    Zip(Wrong),
+    /// Whoever asked for this does not want it any more. Nothing is left of it.
+    Stopped,
 }
 
 impl fmt::Display for Obstacle {
@@ -65,6 +69,8 @@ impl fmt::Display for Obstacle {
         match self {
             Self::Folder(error) => write!(f, "Brmble cannot write in its folder ({error})"),
             Self::OtherCopy => f.write_str("another copy of Brmble runs"),
+            Self::Zip(wrong) => write!(f, "the new version is wrong: {wrong}"),
+            Self::Stopped => f.write_str("it was stopped"),
         }
     }
 }
@@ -110,6 +116,16 @@ pub fn is_left_behind(program: &Path) -> bool {
         && program.parent().and_then(Path::file_name) == Some(FOLDER.as_ref())
 }
 
+/// Puts the new version from its zip on the disk, next to the program. Asks `go_on` before each step that
+/// takes its time, and each file is one.
+pub fn prepare(program: &Path, zip: &[u8], go_on: &dyn Fn() -> bool) -> Result<Unpacked, Obstacle> {
+    let ask = || go_on().then_some(()).ok_or(Obstacle::Stopped);
+    ask()?;
+    let files = unpack::unpack(zip).map_err(Obstacle::Zip)?;
+    ask()?;
+    Place::claim(program)?.unpack(&files, go_on)
+}
+
 /// Removes what an earlier update left, and takes the texts of a new version that is in place. Says
 /// whether nothing is left. For the start of the program: does nothing while another copy updates.
 ///
@@ -120,6 +136,18 @@ pub fn tidy(program: &Path) -> bool {
         return true;
     }
     Place::claim_for(program, Duration::ZERO).is_ok_and(|place| place.leave())
+}
+
+/// Whether we may write in the folder of the program. Another copy that updates right now says nothing about
+/// that.
+pub fn is_possible(program: &Path) -> bool {
+    match Place::claim(program) {
+        Ok(place) => {
+            place.leave();
+            true
+        }
+        Err(obstacle) => matches!(obstacle, Obstacle::OtherCopy),
+    }
 }
 
 fn folder_of(program: &Path) -> PathBuf {
@@ -160,12 +188,33 @@ impl Place {
         Ok(place)
     }
 
-    /// Writes the files of a new version next to the present one.
-    pub fn unpack(self, files: &[unpack::File]) -> Result<Unpacked, Obstacle> {
-        let new = self.folder.join(NEW);
+    /// Writes the files of a new version next to the present one. Asks before each of them, and removes what
+    /// is half there.
+    pub fn unpack(
+        self,
+        files: &[unpack::File],
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<Unpacked, Obstacle> {
         let program = files.iter().find(|file| file.name == PROGRAM);
-        let program = program.ok_or(io::Error::from(ErrorKind::NotFound))?;
+        let program = program.ok_or(Obstacle::Zip(Wrong::NoProgram))?;
+        if let Err(obstacle) = self.write(files, go_on) {
+            // If this fails, the next start does it.
+            let _ = remove_folder(&self.folder.join(NEW));
+            self.leave();
+            return Err(obstacle);
+        }
+        Ok(Unpacked {
+            place: self,
+            hash: digest(&SHA256, &program.contents),
+        })
+    }
+
+    fn write(&self, files: &[unpack::File], go_on: &dyn Fn() -> bool) -> Result<(), Obstacle> {
+        let new = self.folder.join(NEW);
         for file in files {
+            if !go_on() {
+                return Err(Obstacle::Stopped);
+            }
             let path = new.join(&file.name);
             fs::create_dir_all(path.parent().unwrap_or(&new))?;
             patiently(self.patience, || {
@@ -174,10 +223,7 @@ impl Place {
                 out.sync_all()
             })?;
         }
-        Ok(Unpacked {
-            place: self,
-            hash: digest(&SHA256, &program.contents),
-        })
+        Ok(())
     }
 
     /// The texts and licences in this folder belong to the program that is in place now, see `exchange`.

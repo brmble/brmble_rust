@@ -14,7 +14,9 @@ mod people;
 mod scroll;
 mod settings;
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -43,6 +45,9 @@ actions!(brmble, [NextPart, PreviousPart]);
 /// How often the window looks for signs of life during a call.
 const LOOK: Duration = Duration::from_millis(100);
 
+/// How often the window looks whether nobody can see it, until it is shown.
+const HIDDEN: Duration = Duration::from_secs(5);
+
 /// Without a word from the system that something is down, a hold does not last longer than this.
 const LONGEST_UNSEEN: Duration = Duration::from_secs(60);
 
@@ -50,7 +55,14 @@ const LONGEST_UNSEEN: Duration = Duration::from_secs(60);
 const SMALLEST: (f32, f32) = (960., 600.);
 
 /// Opens the window and returns when it is closed.
-pub fn run(front: Front, changes: Receiver<()>, (width, height): (f32, f32)) {
+///
+/// Calls `shown` once the window is there: after its first picture, or if nobody can see it.
+pub fn run(
+    front: Front,
+    changes: Receiver<()>,
+    (width, height): (f32, f32),
+    shown: impl FnOnce() + 'static,
+) {
     let app = gpui_platform::application().with_assets(look::Assets);
     app.run(move |cx| {
         #[cfg(feature = "driver")]
@@ -79,6 +91,7 @@ pub fn run(front: Front, changes: Receiver<()>, (width, height): (f32, f32)) {
             ..WindowOptions::default()
         };
         let window = cx.open_window(options, |window, cx| {
+            when_shown(shown, window, cx);
             cx.new(|cx| View::new(front, changes, window, cx))
         });
         cx.spawn(async move |cx| {
@@ -89,6 +102,36 @@ pub fn run(front: Front, changes: Receiver<()>, (width, height): (f32, f32)) {
         })
         .detach();
     });
+}
+
+/// The program that this one replaced goes away after this, and without it there is no way back. So a window
+/// that shows nothing does not count, unless it is behind another one or minimized: Windows then gives us
+/// nothing to draw.
+fn when_shown(shown: impl FnOnce() + 'static, window: &mut Window, cx: &mut App) {
+    let shown = Rc::new(RefCell::new(Some(shown)));
+    let first = shown.clone();
+    // The first one can come before the first picture.
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |_, _| {
+            if let Some(shown) = first.take() {
+                shown();
+            }
+        });
+    });
+    window
+        .spawn(cx, async move |cx| {
+            while shown.borrow().is_some() {
+                cx.background_executor().timer(HIDDEN).await;
+                let Ok(visible) = cx.update(|window, _| window.is_visible()) else {
+                    // It is gone, and nobody ever saw it.
+                    return;
+                };
+                if !visible && let Some(shown) = shown.take() {
+                    shown();
+                }
+            }
+        })
+        .detach();
 }
 
 /// Font and keys, once per program.
@@ -360,6 +403,10 @@ impl View {
         }
         self.known = known;
         let before = std::mem::replace(&mut self.model, model);
+        if self.model.restarts {
+            window.remove_window();
+            return;
+        }
         if !self.has_talk_button() {
             // Nobody would hear that it goes up.
             self.release(cx);
