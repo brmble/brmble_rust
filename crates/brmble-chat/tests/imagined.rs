@@ -884,9 +884,10 @@ impl World {
                 self.server.new_in(room),
             );
             if unread.more {
-                // Without a way back nobody can know more.
+                // Without a way back nobody can know more, and after a hundred it stops to look. That shows as "99+".
+                let is_enough = self.server.is_stuck || new.len() >= 100;
                 assert!(
-                    self.server.is_stuck && count <= new.len().max(1),
+                    is_enough && count <= new.len().max(1),
                     "{unread:?}, and it is {}",
                     new.len()
                 );
