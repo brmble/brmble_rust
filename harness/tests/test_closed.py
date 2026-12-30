@@ -227,6 +227,14 @@ def test_a_count_is_written_down_before_it_starts_and_before_it_is_shown(countin
     assert lim["false_alarms"] == before  # the limit of the gates stays
 
 
+def test_a_count_never_becomes_its_own_limit(counting, capsys):
+    lim = json.loads(config.PATH.read_text())
+    del lim["false_alarms"]
+    config.PATH.write_text(json.dumps(lim))
+    assert cli.main(["false-alarms"]) == cli.BROKEN and "lost the first count" in capsys.readouterr().err
+    assert counting == [] and counts() == [] and json.loads(config.PATH.read_text()) == lim
+
+
 def test_another_count_needs_a_reason_that_stays(counting, capsys):
     assert cli.main(["false-alarms"]) == cli.PASS
     for more in ([], ["--reason", " "]):

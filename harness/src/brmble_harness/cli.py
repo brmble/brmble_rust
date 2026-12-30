@@ -327,8 +327,11 @@ def collection(args):
         print(json.dumps(report.rounded({"limits": lim, "pieces": rows}), indent=1))
         return PASS
     proof.allow(other.SPLIT)
+    proof.require_committed()
     corpus.verify(False, (other.SPLIT,))
     r = report.rounded(other.check(_recordings(args, other.SPLIT)[0], args.workers)) | {"commit": proof.commit()}
+    proof.require_committed()
+    other.write_down(r, r["commit"])  # before anybody sees it
     out = Path(args.out) if args.out else _stamp("collection")
     out.mkdir(parents=True, exist_ok=True)
     (out / "collection.json").write_text(json.dumps(r, indent=1) + "\n", encoding="utf-8", newline="\n")

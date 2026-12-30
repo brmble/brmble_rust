@@ -101,12 +101,23 @@ FIRST = closed.NEXT[0]
 REHEARSED = {"attempt": 1, "result": "pass", "made_up": True, "log": []}
 
 
+def rates(allowed):
+    kinds = {"mismatch": {"allowed_in_one_hour": allowed}}
+    return {"codecs": {codec: {"kinds": kinds} for codec in trials.OFFLINE}}
+
+
+def checked(**other):
+    """An outcome of the check of the collection."""
+    good = {"result": "pass", "instrument": closed.instrument(), "limits_sha256": "of the check"}
+    return good | {"recordings_sha256": "1"} | other
+
+
 @pytest.fixture
 def ready(tmp_path, monkeypatch):
     """A repository in which everything is frozen, and a rig and a self-test that only note that they ran."""
     lim = json.loads(config.PATH.read_text())
     lim.pop("not_final", None)
-    lim["false_alarms"] = {"detectors_sha256": calibrate.detectors_sha256(lim["detectors"]), "codecs": {}}
+    lim["false_alarms"] = rates(6) | {"detectors_sha256": calibrate.detectors_sha256(lim["detectors"])}
     monkeypatch.setattr(config, "PATH", tmp_path / "limits.json")
     config.PATH.write_text(json.dumps(lim))
     monkeypatch.setenv("BRMBLE_HARNESS_DATA", str(tmp_path / "data"))
@@ -120,6 +131,9 @@ def ready(tmp_path, monkeypatch):
     for split in closed.NEXT:
         change(proof.path(split), repaired="the detector for swapped packets", reviewed="by somebody else")
     change(proof.path(FIRST), attempts=[REHEARSED | {"instrument": closed.instrument()}])
+    for split in closed.NEXT:
+        change(proof.path(split), collection_limits_sha256="of the check")
+    proof.path(closed.CHECK).write_text(json.dumps({"owner_decision": None, "attempts": [checked()]}))
     steps = []
 
     def step(name, value):
@@ -714,8 +728,47 @@ def test_a_later_failure_closes_the_proof(ready, capsys):
 # --- the false alarms of changed detectors ---------------------------------------------------------------
 
 
-def rates(allowed):
-    return {"codecs": {"codec-40k-10ms": {"kinds": {"mismatch": {"allowed_in_one_hour": allowed}}}}}
+def test_a_count_without_every_codec_and_detector_is_no_count(ready, capsys):
+    lim = json.loads(config.PATH.read_text())
+    good = lim["false_alarms"]
+    for codec in good["codecs"]:
+        less = {k: v for k, v in good["codecs"].items() if k != codec}
+        for codecs in (less, less | {codec: {"kinds": {}}}):
+            config.PATH.write_text(json.dumps(lim | {proof.COUNT: good | {"codecs": codecs}}))
+            change(proof.path("proof"), limits_sha256=proof.limits_sha256())
+            refused(ready, capsys, "does not have every codec")
+
+
+# --- the check of the collection --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "outcomes",
+    [
+        [],
+        [{"result": "fail"}],
+        [{"result": "fail"}, {}],  # not again until it passes
+        [{"instrument": "another"}],
+        [{"limits_sha256": "of other limits"}],
+    ],
+)
+def test_no_rehearsal_without_a_check_that_was_passed(unrehearsed, capsys, outcomes):
+    file = proof.path(closed.CHECK)
+    change(file, attempts=[checked(**o) for o in outcomes])
+    for nothing in (None, "", "go on"):  # a decision has a date
+        change(file, owner_decision=nothing)
+        assert cli.main(["rehearsal"]) == cli.BROKEN and "harness collection" in capsys.readouterr().err
+    assert unrehearsed[0] == []
+    change(file, owner_decision="2027-01-02: with this collection all the same")
+    assert proof.next_rehearsal() == FIRST
+
+
+def test_a_check_counts_only_with_the_limits_that_were_declared(unrehearsed):
+    assert proof.next_rehearsal() == FIRST
+    change(proof.path(FIRST), collection_limits_sha256=None)
+    change(proof.path(closed.CHECK), attempts=[checked(limits_sha256=None)])
+    with pytest.raises(proof.ProofError, match="harness collection"):
+        proof.next_rehearsal()
 
 
 def test_a_new_count_is_held_against_the_frozen_one(ready, capsys):

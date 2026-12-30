@@ -8,18 +8,19 @@ written there before one file of SLR83 is measured. Hum, holes, clipping and noi
 collection was stored shows in the median of all pieces only: speakers differ too much for a limit on one piece.
 """
 
+import hashlib
 import json
+import time
 
 import numpy as np
 from scipy.signal import butter, resample_poly, sosfiltfilt
 
-from . import closed, config, corpus, detect, material, selftest, trials
+from . import closed, config, corpus, detect, material, proof, selftest, trials
 from .pool import run_all
 from .signals import SR, active_level, db, frame_power, no_rumble, undb
 
 PATH = config.PATH.with_name("collection.json")
-SPLIT = "check"
-PIECES = 12  # of every speaker, 72 in all
+SPLIT = closed.CHECK
 OUTSIDE = 2  # so many of the 72 may be outside the frozen ranges, in each profile
 WINDOW = SR // 50  # 20 ms
 LOUD = QUIET = 0.1  # the share of the windows that counts as voice, and as pause
@@ -109,18 +110,29 @@ def _sound(split, speaker, piece):
     return {"piece": f"{speaker}/{piece}", **sound(x)}
 
 
-def _outside(profile, name, case):
+def _outside(profile, name, case, same_speech_db):
+    """The ranges that an untouched piece is held against in the self-test, all of them, and by the same way."""
     lim = config.limits()
-    alarms = trials.run_alarms(trials.clean(case, lim["detectors"]), lim["ranges"][profile])
-    return {"profile": profile, "piece": name, "outside": sorted(alarms)}
+    m = trials.clean(case, lim["detectors"])
+    known = trials.has_output(m) and None not in (m["level_change_db"], same_speech_db)
+    m["level_beside_db"] = m["level_change_db"] - same_speech_db if known else None
+    return {"profile": profile, "piece": name, "outside": sorted(trials.run_alarms(m, lim["ranges"][profile]))}
 
 
 def _offline(speaker, piece, codec):
-    return _outside(codec, f"{speaker}/{piece}", trials.offline_case(SPLIT, speaker, piece, codec))
+    case = trials.offline_case(SPLIT, speaker, piece, codec)
+    return _outside(codec, f"{speaker}/{piece}", case, trials.level_once_more(case))
 
 
-def _recorded(folder, run, part):
-    return _outside(f"rig-{run['variant']}", f"{folder.parent.name}/{part}", trials.rig_case(folder, run, part))
+def _recorded(folder, run, part, other):
+    """`other` is the recording with the same speech, as trials.same_speech() gives it."""
+    beside = trials.recorded_level(*other) if other else None
+    case = trials.rig_case(folder, run, part)
+    return _outside(f"rig-{run['variant']}", f"{folder.parent.name}/{part}", case, beside)
+
+
+def limits_sha256(lim):
+    return hashlib.sha256(json.dumps(lim, sort_keys=True).encode()).hexdigest()
 
 
 def limits_from(rows, damaged):
@@ -157,14 +169,15 @@ def calibration(workers=None):
 def check(recordings, workers=None):
     """`recordings` are [(folder, run.json)] of every speaker with both variants of Mumble."""
     closed.allow(SPLIT)
+    instrument = closed.instrument()
     lim = json.loads(PATH.read_text(encoding="utf-8"))["limits"]
     if not lim or set(lim) != {*MARGIN, *STORED, "noise_dbfs"}:
         raise closed.ProofError(f"{PATH.name} has no limits yet. They come before the first measurement")
-    who = [(s, n) for n in range(PIECES) for s in corpus.speakers(SPLIT)]
-    halves = [(f, r, part) for f, r in recordings for part in range(trials.parts(r))]
-    for v in trials.VARIANTS:
-        if (n := sum(r["variant"] == v for _, r, _ in halves)) != len(who):
-            raise closed.ProofError(f"{n} recorded pieces of {v} Mumble, not {len(who)}")
+    if (now := limits_sha256(lim)) != (then := closed.next_list()["collection_limits_sha256"]):
+        raise closed.ProofError(f"the limits in {PATH.name} are {now}, and the freeze declares {then}")
+    proof.check_recordings(recordings, SPLIT)
+    who, same = selftest.cases(SPLIT), trials.same_speech(recordings)
+    halves = [(f, r, part, same[f, part]) for f, r in recordings for part in range(trials.parts(r))]
     sounds = run_all(_sound, [(SPLIT, *w) for w in who], workers, "sound of the new speakers")
     ranges = run_all(_offline, [(*w, c) for c in trials.OFFLINE for w in who], workers, "ranges behind Opus")
     ranges += run_all(_recorded, halves, workers, "ranges in recordings")
@@ -172,6 +185,18 @@ def check(recordings, workers=None):
     outside = {p: sum(bool(r["outside"]) for r in ranges if r["profile"] == p) for p in config.limits()["ranges"]}
     stored, middle = stored_otherwise(sounds, lim)
     good = not bad and not stored and max(outside.values()) <= OUTSIDE
-    return {"result": "pass" if good else "fail", "limits": lim, "beyond": bad, "outside": outside,
+    if closed.instrument() != instrument:
+        raise closed.ProofError("the harness was changed during the check, so nobody knows whose outcome this is")
+    return {"result": "pass" if good else "fail", "instrument": instrument, "limits_sha256": now,
+            "recordings_sha256": proof.recordings_sha256(recordings), "limits": lim, "beyond": bad, "outside": outside,
             "stored_otherwise": stored, "medians": middle,
             "sound": sounds, "ranges": ranges}  # fmt: skip
+
+
+def write_down(r, commit):
+    """Every outcome stays in config/check.json. What the owner decided was about those before it."""
+    d = closed.declared(SPLIT)
+    kept = ("result", "instrument", "limits_sha256", "recordings_sha256", "outside", "beyond", "stored_otherwise")
+    a = {"attempt": len(d["attempts"]) + 1, "on": time.strftime("%Y-%m-%d"), "commit": commit}
+    d["attempts"].append(a | {k: r[k] for k in (*kept, "medians")})
+    closed.save(d | {"owner_decision": None})

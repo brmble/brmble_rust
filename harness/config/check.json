@@ -1,0 +1,7 @@
+{
+ "purpose": "Every outcome of the check of SLR83, on its six speakers that are in no list. No rehearsal with this collection starts without a pass, or a decision of the owner",
+ "command": "uv run harness collection --recordings DIR",
+ "rule": "The last outcome has to be a pass, with the instrument and the limits of the rehearsal, and none before it may have failed. If the collection does not meet its limits, it is not used without the owner: then `owner_decision` says what he decided, with the date. The next outcome takes that away again",
+ "owner_decision": null,
+ "attempts": []
+}

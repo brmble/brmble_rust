@@ -24,7 +24,9 @@ REHEARSALS = ("rehearsal", *NEXT)
 ONCE = ("proof", *REHEARSALS)  # splits that are used once, each by one command
 COUNTED = "false_alarms"  # the split of that count. It starts with other sentences of the evaluation speakers
 COMMANDS = {"proof": "harness proof", COUNTED: "harness false-alarms"} | dict.fromkeys(REHEARSALS, "harness rehearsal")
-CHECK = "check"  # speakers of SLR83 to look at that collection with. They open after the freeze and the count
+# Speakers of SLR83 to look at that collection with. They open after the freeze and the count. What came out is in
+# config/check.json.
+CHECK = "check"
 COUNT = "false_alarms_now"  # in limits.json: the count that is held against the frozen `false_alarms`
 NOT_PASSED = "not passed"  # only a rehearsal can end like this: the owner chooses
 VERDICTS = ("pass", "fail", NOT_PASSED)
@@ -116,11 +118,23 @@ def limits_sha256():
     return hashlib.sha256(json.dumps(json.loads(config.PATH.read_text()), sort_keys=True).encode()).hexdigest()
 
 
+def next_list():
+    """The declaration of the next rehearsal: the first without a verdict. The last one when all have one."""
+    lists = [declared(s) for s in NEXT]
+    return next((d for d in lists if not verdict(d)), lists[-1])
+
+
 def _need_the_freeze():
     """The order of docs/research/03, section 8.4, H: review, freeze, count, this check, rehearsal."""
-    counted = COUNT in json.loads(config.PATH.read_text())
-    if not counted or declared(NEXT[0])["limits_sha256"] != limits_sha256():
-        raise ProofError(f"the speakers of `{CHECK}` are looked at after the freeze and the count, not before")
+    from . import proof  # it uses this module
+
+    lim, name = json.loads(config.PATH.read_text()), f"the speakers of `{CHECK}` are looked at after the freeze"
+    if COUNT not in lim or next_list()["limits_sha256"] != limits_sha256():
+        raise ProofError(f"{name} and the count, not before")
+    try:
+        proof.require_count(lim)
+    except ProofError as e:
+        raise ProofError(f"{name} and a count that holds: {e}") from None
 
 
 def _open_now(split):
