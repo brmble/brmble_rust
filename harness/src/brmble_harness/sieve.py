@@ -23,7 +23,7 @@ from .pool import run_all
 USED = ("calibration", *closed.CHECKS)  # speech to try it on. It says nothing about a new collection
 FILES_OUT = 0.10  # more than this share of the files out, and the collection is refused
 SPEAKERS_OUT = 0.25  # the same for the speakers of whom too little is left
-STATUS = "FILES_OUT and SPEAKERS_OUT are a proposal. The owner has not agreed yet"
+STATUS = "The owner agreed on 2026-12-30 to the filter, to FILES_OUT and to SPEAKERS_OUT"
 
 
 def asked(source, trial=None):

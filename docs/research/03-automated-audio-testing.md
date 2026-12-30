@@ -1301,16 +1301,16 @@ The detectors and `limits.json` did not change, so the count of false alarms sti
 - **By the rules of the first check this one would have failed on more.** Seven of 60 pieces outside is more than was allowed then, and in 25 pieces a line of the mains stands out by more than 9.6 dB.
 - **Both checks failed on something in single pieces of the source.** Part I has a filter for that.
 
-#### I. A filter on the source, before a new collection is used (built on 2026-12-30, the owner has not agreed yet)
+#### I. A filter on the source, before a new collection is used (built and agreed on 2026-12-30, not used yet)
 
-Both checks of SLR83 failed on single pieces of the source. At one clipped piece in 132, 60 pieces are all free of it with a chance of about 0.63 (*computed*, from one event, so rough). So a check that wants every piece to be perfect says little about a collection. `harness sieve` measures every file of the source first, and what has a flaw is not drawn. No new collection is chosen or downloaded, and this was tried on used speech only: the ten calibration speakers of VCTK and the eleven speakers of the two checks, 977 files.
+Both checks of SLR83 failed on single pieces of the source. At one clipped piece in 132, 60 pieces are all free of it with a chance of about 0.63 (*computed*, from one event, so rough). So a check that wants every piece to be perfect says little about a collection. `harness sieve` measures every file of the source first, and what has a flaw is not drawn. This was tried on used speech only: the ten calibration speakers of VCTK and the eleven speakers of the two checks, 977 files.
 
 **What goes out,** with the limits of the check and no other:
 
 1. A file with a clipped event, or with hum, holes or noise over the limit in the file by itself.
 2. All files of a speaker who has hum, holes or noise over the limit in all his files joined.
 3. A speaker, only when too few files are left for his pieces. That number has one place, `selftest.PIECES`, where the check and the rehearsals take it too. It has to be enough for every list that is drawn from the collection, and a collection without a number there is refused. One bad file never takes a speaker. In SLR83 about 1 file in 377 was clipped, and at that rate about 30% of the speakers with 130 files have one (*computed*).
-4. The collection is refused when more than 10% of the files go out, or a quarter of the speakers. **These two numbers are a proposal.**
+4. The collection is refused when more than 10% of the files go out, or a quarter of the speakers. The owner agreed to these two numbers.
 
 **The level is no reason to go out.** It only shows after the volume control of Mumble, so that would be choosing by the outcome.
 
@@ -1342,7 +1342,9 @@ Both checks of SLR83 failed on single pieces of the source. At one clipped piece
 
 **What the filter hides:** how the harness behaves on a voice with hum or clipping, as real users have. **The 64 speakers of the proof are not filtered.** So a rehearsal is on clean speech and the proof is not, and a passed rehearsal promises a little less. What went out is published with names and reasons.
 
-**Still to do before a new collection is used:** the owner's choice, lists with the draw spread over the archives of the collection, their number of pieces in `selftest.PIECES` and their names in `selftest.DRAWN_FROM`, a new declaration of the check, a review and a freeze.
+**What the owner agreed to on 2026-12-30:** the Basque, Catalan and Galician speech of [SLR76](https://www.openslr.org/76/), [SLR69](https://www.openslr.org/69/) and [SLR77](https://www.openslr.org/77/), this filter first, then the draw, then the smaller check, and **one try**. If that collection is refused or its check fails, there is no repair and no second try, and he chooses what comes next. On the same day he put it on hold: only what was already open is finished. The licence and the indexes were read, the download of the archives was stopped at its beginning, and no sound of it was opened or judged.
+
+**Still to do before that collection is used:** the download, lists with the draw spread over the archives of the collection, their number of pieces in `selftest.PIECES` and their names in `selftest.DRAWN_FROM`, a new declaration of the check, a review and a freeze.
 
 ## 9. The loop for an AI coding agent
 
