@@ -69,7 +69,7 @@ use brmble_engine::codec::copies::{DISTANCE, MAX_OPENED, Opened, without_copy};
 use brmble_engine::codec::{Decoder, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
-use proptest::test_runner::{TestRunner, contextualize_config};
+use proptest::test_runner::{RngSeed, TestRunner, contextualize_config};
 
 mod common;
 
@@ -2989,21 +2989,32 @@ fn compare_half(
     }
 }
 
-/// Runs 300 of these series, each in all [ways](Series::ways), in two halves side by side.
+/// Half of the cases for each. With a fixed seed (`PROPTEST_RNG_SEED`) the second half gets another one, or both would
+/// run the same series. So a seed gives other series than it did before there were halves.
+fn halves(mut config: ProptestConfig) -> [ProptestConfig; 2] {
+    config.cases = config.cases.div_ceil(2);
+    let mut second = config.clone();
+    if let RngSeed::Fixed(seed) = config.rng_seed {
+        second.rng_seed = RngSeed::Fixed(!seed);
+    }
+    [config, second]
+}
+
+/// Runs 300 of these series, each in all [ways](Series::ways), in two [`halves`] side by side.
 fn compare_all<All: Strategy<Value = Series>>(
     test: &'static str,
     all: impl Fn() -> All + Sync,
     compare: impl Fn(&Series) -> Result<Compared, String> + Sync,
 ) {
-    let mut config = ProptestConfig {
+    let config = ProptestConfig {
         test_name: Some(test),
         source_file: Some(file!()),
         ..contextualize_config(ProptestConfig::with_cases(300))
     };
-    config.cases = config.cases.div_ceil(2);
-    let half = || compare_half(config.clone(), &all(), &compare);
+    let (all, compare) = (&all, &compare);
     let halves = std::thread::scope(|scope| {
-        let halves = [scope.spawn(half), scope.spawn(half)];
+        let halves =
+            halves(config).map(|half| scope.spawn(move || compare_half(half, &all(), compare)));
         halves.map(|half| half.join().unwrap_or_else(|panic| resume_unwind(panic)))
     });
     let [mut count, other] = halves.map(|half| half.unwrap_or_else(|error| panic!("{error}")));
@@ -3031,6 +3042,36 @@ fn compare_all<All: Strategy<Value = Series>>(
     for on in [suppression, both] {
         assert!(on.remembered * REMEMBERED <= on.series, "{on:?}");
     }
+}
+
+#[test]
+fn both_halves_of_a_fixed_seed_have_other_series() {
+    for seed in [0, 7, u64::MAX] {
+        let mut config = ProptestConfig::with_cases(300);
+        config.rng_seed = RngSeed::Fixed(seed);
+        // Nothing is wrong with these, and no old failure may come in between.
+        config.failure_persistence = None;
+        let [one, two] = halves(config).map(|half| {
+            let all = RefCell::new(Vec::new());
+            let mut runner = TestRunner::new(half);
+            let result = runner.run(&series(), |series| {
+                all.borrow_mut().push(format!("{series:?}"));
+                Ok(())
+            });
+            result.unwrap();
+            all.into_inner()
+        });
+        assert_eq!((one.len(), two.len()), (150, 150));
+        assert!(
+            one.iter().all(|series| !two.contains(series)),
+            "seed {seed}"
+        );
+    }
+    let random = halves(ProptestConfig {
+        rng_seed: RngSeed::Random,
+        ..ProptestConfig::default()
+    });
+    assert!(random.iter().all(|half| half.rng_seed == RngSeed::Random));
 }
 
 #[test]
