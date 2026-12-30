@@ -227,6 +227,22 @@ fn the_window_shows_every_scene() {
             "notice-tunnel",
             "Voice takes the slower way (TCP)",
         ),
+        ("chat", "show-chat", "Chat, 2 new"),
+        (
+            "update",
+            "notice-update",
+            "Brmble 0.1.0-test.16 is there. You have 0.1.0-test.15",
+        ),
+        (
+            "update-ready",
+            "notice-update",
+            "Brmble 0.1.0-test.16 is ready. Brmble closes and opens again",
+        ),
+        (
+            "update-failed",
+            "notice-update",
+            "Brmble 0.1.0-test.16 did not start here. You have 0.1.0-test.15 again",
+        ),
     ];
     assert_eq!(
         scenes.map(|(name, ..)| name),
@@ -260,6 +276,19 @@ fn the_window_shows_every_scene() {
         app.wait_for("person-3-volume", "Volume: 50 %");
         app.ask(&["wait-idle"]);
         app.picture(&folder.join(format!("volume-{size}.png")));
+
+        let app = App::open("chat", size);
+        app.ask(&["click", "show-chat"]);
+        app.wait_for("chat-new", "New from here");
+        app.ask(&["wait-idle"]);
+        app.picture(&folder.join(format!("chat-new-{size}.png")));
+        app.ask(&["type", "On my way"]);
+        app.wait_for("chat-send", "Send to Deep Dive");
+        app.picture(&folder.join(format!("chat-write-{size}.png")));
+        app.ask(&["click", "chat-send"]);
+        app.wait_for("message-8", "You: On my way");
+        app.ask(&["wait-idle"]);
+        app.picture(&folder.join(format!("chat-sent-{size}.png")));
     }
 }
 

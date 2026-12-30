@@ -27,7 +27,9 @@ uv run harness selftest --offline --split calibration
 | Command | Purpose |
 |---|---|
 | `harness proof` | The final proof, once. See [below](#the-final-proof) |
-| `harness rehearsal` | The same on ten other speakers, once and before it. See [below](#the-final-proof) |
+| `harness rehearsal` | The same on other speakers, before it. The rules say which list is next. See [below](#the-final-proof) |
+| `harness collection --recordings DIR` | Whether SLR83 has something that disturbs a measure, on its 6 speakers of `check`. It refuses before the freeze and a count that holds, with other recordings than the 72 that are planned, and with other limits than the freeze declares. Every outcome stays in [check.json](config/check.json). Its limits were agreed on 2026-12-30 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4, H) |
+| `harness second-limit` | Makes the limit of the second detector again by its rule, and compares |
 | `harness selftest --recordings DIR` | The self-test with recordings that exist already |
 | `harness selftest --split calibration` | The self-test on calibration speakers, while developing. Ten speakers are too few to pass |
 | `harness selftest --split evaluation --recordings DIR` | The first rehearsal again, on the 24 speakers. It wants all 144 recordings, and no other. It says nothing new any more, because limits come from these speakers now |
@@ -70,6 +72,15 @@ Values are compared as they are and rounded only in the reports. Before anything
 Repeated runs are compared in pairs. The intervals draw speakers, traces and runs together, because the same speakers come back in every input.
 
 `mismatch` is reported but does not count in `events_per_minute`: it also reacts to correct loss concealment.
+
+### A second detector for swapped packets
+
+`detect.mismatches` missed too many swapped packets in the second rehearsal. Beside it stands `swaps.py`. It takes from the output what the input explains and compares the rest with the worst that Opus alone leaves of the same speech, with its packets at eight other places. More than that plus `left_over_db` is a `mismatch` too. `harness second-limit` makes that limit again by its rule, from speech that is used up.
+
+- **It runs in `codec-40k-10ms` only.** Mismatches of that profile may not be compared with those of another. The report says so beside the number, and how many only the second one saw (`mismatch_second_only`).
+- **It does not run on recordings,** so also not where Brmble talks. It was once tried there with the look-ahead of the wrong mode of Opus, and then it sees nothing at all. Now that is an error: of sound speech Opus alone must explain most. With the right look-ahead it did what was asked of it there, and it stays off all the same: Mumble would be judged with one detector and Brmble with two.
+- **It is not to be trusted after a change of delay of more than 10 ms,** because it lays Opus alone beside the output with one delay. On used speech it added 46 events after such changes (*measured*).
+- **It was allowed as an exception.** It gives more false events than the rule allowed that was written before the search ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4, H).
 
 ### Mismatches are counted in two ways
 
@@ -142,7 +153,7 @@ A lost start is speech that is missing before the output has been present for 20
 All limits are in [config/limits.json](config/limits.json). Changing one is an owner decision.
 
 1. `calibrate` makes limits of two sorts. A limit is the worst score that good audio reached plus a margin that is fixed in `calibrate.py`. The limits for **single moments**, such as a gap or a click, come from the ten **calibration** speakers only. What a **whole piece** may look like, such as its level and its treble, comes from the 24 **evaluation** speakers as well. A rehearsal that failed used those up, and the owner agreed to this on 2026-12-28. They can never prove anything again. The gap limit is the 30 dB of the specification. The waveform match has rare outliers on good audio, so it has a budget instead: at most one false event per hour, for both bands together, in the setting of Opus that has the most ([how these two limits came about](#how-the-two-limits-of-mismatch-came-about)).
-2. `false-alarms` then counts how often the limits for single moments are wrong, on 28 speakers that those limits never saw, 24 of them the evaluation speakers. Only totals come out of it. Counting until the number is nice would tune the detectors on this speech, so [config/false-alarms.json](config/false-alarms.json) keeps every start, the totals before they are shown, and the reason for another count. It counts only committed code, and refuses the result if anything of the harness changed meanwhile.
+2. `false-alarms` then counts how often the limits for single moments are wrong, on 28 speakers that those limits never saw, 24 of them the evaluation speakers. Only totals come out of it. Counting until the number is nice would tune the detectors on this speech, so [config/false-alarms.json](config/false-alarms.json) keeps every start, the totals before they are shown, and the reason for another count. It counts only committed code, and refuses the result if anything of the harness changed meanwhile. The gates keep the rates of the first count, `false_alarms` in `limits.json`. A later count stands beside it as `false_alarms_now`, and no proof or rehearsal starts if it allows more false alarms in one hour than the first. Otherwise a detector with more false alarms would give itself more room.
 3. The self-test injects faults in audio of 64 **proof** speakers that nothing else uses, offline and in recordings.
 
 A fault with a time is only "found" when the right detector reports it at that time. A fault without a time must move its own measure outside the calibrated range, in the right direction.
@@ -163,7 +174,7 @@ ViSQOL and PLCMOS must drop for a bad resampler and for noise. For clipping they
 
 ## Results
 
-**Nothing is proven yet.** The owner froze all of `limits.json` on 2026-12-27 ([what he agreed to](../docs/research/03-automated-audio-testing.md), section 8.4). **The rehearsal on 2026-12-28 was not good enough** ([see below](#rehearsal-on-evaluation-speech)), so the proof on unused speakers has not been run. The same day he agreed to another form of the proof, saw the new limits next to the old ones, and agreed to those as well ([the table he saw](../docs/research/03-automated-audio-testing.md), section 8.4, G). They are frozen, and they are in the file now. Three things he was told with it:
+**Nothing is proven yet.** The owner froze all of `limits.json` on 2026-12-27 ([what he agreed to](../docs/research/03-automated-audio-testing.md), section 8.4). **The rehearsal on 2026-12-28 was not good enough** ([see below](#rehearsal-on-evaluation-speech)), so the proof on unused speakers has not been run. **A second one on 2026-12-29 did not pass either,** by one miss ([see there](#second-rehearsal-on-the-last-ten-speakers)). The owner then chose to repair the instrument first. On 2026-12-28 he agreed to another form of the proof, saw the new limits next to the old ones, and agreed to those as well ([the table he saw](../docs/research/03-automated-audio-testing.md), section 8.4, G). They are frozen, and they are in the file now. Three things he was told with it:
 
 - **The numbers in that table flatter.** They come from the recordings that set the limits. With each speaker left out of the limits that judge him, 0 of 204 good pieces of tuned Mumble fall outside, 1 of 204 of default Mumble, and 0 of 856 for the way Brmble sends.
 - **Beside the same speech the limit is 1.4 dB.** It was 1.1 dB with the ten calibration speakers only.
@@ -349,6 +360,39 @@ What the misses are, as far as the report shows them. It keeps the first five of
 
 No limit was changed because of this. The 64 proof speakers are still unused. The 24 evaluation speakers have now shown their outcome: a limit that is changed because of it is not independent of them any more.
 
+### Second rehearsal, on the last ten speakers
+
+Judged once, on 2026-12-29, with the frozen limits and the instrument of commit `38dc912` (*measured*): 120 recordings, all valid and none repeated. **Not passed**, by the rule that was fixed before ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4, G). A gate that decides may have 3 misses in 120 pieces, and one had 4. Of the 67 gates that decide 21 passed, none failed, and for 46 there were too few speakers to prove what was found. These are all misses of the gates for faults and controls:
+
+| Gate | Misses | Decides | |
+|---|---|---|---|
+| Five swapped packets are found, 40 kb/s with 10 ms | **4 of 119** | Yes | **One too many** |
+| A clipped word (2 dB) is found, 40 kb/s with 10 ms | 2 of 120 | Yes | |
+| A delay that stays after a stall is found, tuned Mumble | 2 of 120 | Yes | |
+| A dropout of 2 s is found, tuned Mumble | 1 of 120 | Yes | |
+| Untouched speech stays quiet, tuned Mumble | 1 of 120 | Yes | |
+| A dropout of 2 s is found, default Mumble | 2 of 120 | No | |
+| Untouched speech stays quiet, default Mumble | 1 of 120 | No | |
+| A dropout of 2 s is found, 72 kb/s | 1 of 120 | No | |
+
+The other gates of this kind have none, and neither has any mix of talkers. The scores and the counted false alarms are within their limits. The four missed pieces are of four speakers, and in each of them one of the five swaps was seen, where two are needed. One piece had no place for five swaps.
+
+**The owner chose on 2026-12-29: no proof now.** First the detector for swapped packets is repaired. A repaired instrument needs another rehearsal with new voices before a proof. The same day he agreed to the repair, to those voices and to the rules ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4, H). He also agreed that Brmble is compared with tuned Mumble already, with the words that the instrument is not proven ([the outcome](#brmble-of-2026-12-29-with-the-frozen-instrument)). The 64 proof speakers are still unused. [config/rehearsal.json](config/rehearsal.json) has the log.
+
+**The chance to pass the proof was given in two ways, and they are far apart** (*computed*; gates and pieces count as independent):
+
+| From which speech | The whole proof |
+|---|---|
+| This rehearsal only | 0.22 to 0.41 |
+| This rehearsal and the speech before it, with the formula of document 03 | 0.87 to 0.91 |
+
+- **The low one asks too much of ten speakers.** No miss in 120 pieces does not show that a gate is good enough for 512. There are 47 gates that decide and have no miss: 41 of them with 115 to 120 pieces, and 6 with 60 mixes of talkers. Each takes a little of the chance.
+- **The high one flatters.** For the swaps it knew only the ten calibration speakers, with 1 miss in 151 pieces. The detector was repaired on exactly that speech.
+- **The 24 evaluation speakers were missing in it.** Measured afterwards with the same frozen instrument, they have 5 misses in 144 pieces. So on the 34 speakers that the repair did not use, 9 of 263 pieces are missed, or 3.4%. The proof allows 17 of 512, or 3.3%.
+- **So this one gate passes with a chance of about 0.5,** as document 03 said beforehand for 4 misses. Worked out from the single swaps of each speaker it is 0.75 to 0.80. The whole proof cannot have a better chance than its weakest gate.
+
+**How long it took:** about 32 minutes for the recordings, in which the computer has to be quiet, and 2 hours and 38 minutes for the calculation with 6 workers. For the proof that makes about 2 hours and 20 minutes for its 512 recordings, and about 11 hours of calculation with 6 workers or 5 at best with 14 (*computed* from this run).
+
 ### Clipping
 
 Only the detector decides about clipping. How much it needs to see, in words with a ceiling 2, 1 and 0.5 dB below their highest peak, by the number of samples that were cut:
@@ -427,7 +471,88 @@ uv run harness compare --recordings out/compare-40k
 - **The recordings hide a part of the delay.** The virtual device makes a block of sound at once and gives it to the microphone before it sounds (`process_render` in `module-null-sink.c` of PulseAudio 17). The report adds the block to every delay. In this rig that is 0.5 ms for everybody, and it is measured in every recording (see "The rig").
 
   Older recordings do not have that number. There the client that listens decided how long a block was, because microphone and loudspeaker share one device: 0.5 ms with tuned Mumble, and 10 ms with Brmble and with default Mumble. That follows from the latency of the device after each of 160 recordings, which was at most 0.48 and 9.98 ms (*inferred*). For those the report needs 40 recordings of each listener. With 10 of these 80, the largest latency is 1 ms or more too small in 38% of the draws (*computed*). With fewer, the report shows only the delay in the recording and says that the block is unknown. One check fits: from Brmble to Brmble the recordings show 13.1 ms, so 23.1 ms with the block, and Brmble itself counts 23.1 ms. That is 10 ms for the packet, 2.5 ms look-ahead of Opus, 0.1 ms of work, 5.5 ms of waiting for the next round and 5.0 ms until it is heard (medians). Without the correction a Brmble that listens looks 9.5 ms faster than it is. The next rig gives every client the same block.
+- **A part of the disturbances can come from the rig and not from a client.** In 30 calls from Brmble to Brmble, 30 of 43 holes in the loudspeaker had no cause that can be named, and in 6 more the whole container seemed to stand still for a moment. The audio thread was woken late while no thread waited for a processor, probably because the virtual machine under Docker got none (*inferred*, see [the README of brmble-device](../crates/brmble-device/README.md#pulseaudio-for-the-test-rig)). Whether Mumble has as many was not measured this way. Neither client may be blamed for a single short hole.
 - **`Devices of Brmble that reported a dropout`** counts what Brmble itself noticed at PulseAudio. Mumble has no such count.
+
+### Brmble of 2026-12-29, with the frozen instrument
+
+**The plan, written and committed before the first recording:**
+
+- **What is compared:** Brmble of commit `f3ff779` with tuned Mumble, in the four combinations of talker and listener. Brmble sends 40 kb/s in packets of 10 ms, as tuned Mumble does. All its other options are the default: no noise suppression, no automatic volume and no copies of packets. Two things differ from what a user gets without choosing: the default is 72 kb/s, and voice activation. The frozen instrument has limits for 40 kb/s only, and always lets Brmble send continuously.
+- **With what:** the instrument of commit `38dc912`, with its limits unchanged. That is the one of the second rehearsal, which did not pass. So it is **not proven**.
+- **On which speech:** only the ten calibration speakers. The limits come from them too.
+- **How many recordings:** 120 for quality and level, which are 3 texts of each speaker in each combination, three at a time. Then 40 for the delay, which are 1 text of each speaker in each combination, one at a time.
+- **What is reported, whatever it is:** ViSQOL, PLCMOS, delay and level of each combination, with the difference from Mumble to Mumble and its 95% interval. Also all events, failed clients, refused recordings and the outcome of the command, and in plain words everything in which Brmble is worse.
+- **Once.** It is not repeated because of a result. A recording that the machine spoilt is repeated by the rule that all recordings have, at most three tries, and a session with more than 10% of them says nothing.
+- **What it can say at most:** how far Brmble and tuned Mumble differ in this simulator, on this speech. Not that Brmble is as good as Mumble, and nothing about the delay on Windows.
+
+**The outcome** (*measured* on 2026-12-29, once): 160 valid recordings, no client failed. One recording from Brmble to Brmble was refused and made again, because the computer was 50.4% busy where 50% is the limit. The command ended with "pass". That only means that Brmble does not change the level by more than 1 dB. **It is no verdict about the quality.**
+
+What may be said with it: in our simulator, without real sound devices, on 30 texts of ten speakers that also set the limits, Brmble differs from tuned Mumble as in this table. **The instrument is not proven,** and in the way Brmble sends it misses about 3% of the pieces with five swapped packets. In brackets the 95% interval of the difference from Mumble to Mumble.
+
+| Talker to listener | ViSQOL | Difference | PLCMOS | Difference | Speech gets louder by | Difference |
+|---|---|---|---|---|---|---|
+| Mumble to Mumble | 4.03 | - | 3.89 | - | +5.4 dB | - |
+| Mumble to Brmble | 4.03 | -0.00 (-0.02 to +0.02) | 3.90 | +0.00 (-0.03 to +0.04) | +5.4 dB | -0.0 dB (-0.1 to +0.1) |
+| Brmble to Mumble | 4.50 | +0.46 (+0.36 to +0.56) | 4.22 | +0.33 (+0.28 to +0.40) | +0.1 dB | -5.3 dB (-5.7 to -5.0) |
+| Brmble to Brmble | 4.49 | +0.46 (+0.36 to +0.54) | 4.17 | +0.27 (+0.23 to +0.33) | +0.1 dB | -5.3 dB (-5.7 to -5.0) |
+
+The delay, from the ten recordings of each combination that were made one at a time, with the lowest and the highest recording. The difference is that of the means, with its 95% interval. In the other 30 of each, three at a time, the differences of the means are the same to within 1 ms. The medians themselves differ more: Brmble to Mumble has 48.0 ms there.
+
+| Talker to listener | Median delay | Difference from Mumble to Mumble |
+|---|---|---|
+| Mumble to Mumble | 63.0 ms (59.0 to 67.0) | - |
+| Mumble to Brmble | 34.6 ms (34.1 to 34.6) | -28.3 ms (-29.9 to -26.7) |
+| Brmble to Mumble | 50.0 ms (44.0 to 53.0) | -13.4 ms (-16.0 to -10.9) |
+| Brmble to Brmble | 20.6 ms (20.1 to 21.5) | -42.2 ms (-43.9 to -40.5) |
+
+**Where Brmble is better:**
+
+- **The delay,** in all three combinations. This is PulseAudio in a container, and says nothing about Windows.
+- **The scores when Brmble talks.** That is hardly its merit. Of the +0.46 ViSQOL, 0.29 is what Mumble does to the voice itself and 0.16 the mode of Opus. What Brmble adds is 0.01 (-0.01 to +0.02). For PLCMOS that is 0.08, 0.20 and 0.06 (+0.03 to +0.09) of 0.33.
+- **Peaks cut off at full scale:** Mumble to Mumble has 4, and the others have none.
+
+**Where there is no clear difference:** the scores when Brmble listens to Mumble.
+
+**Where Brmble is worse:**
+
+- **A Brmble talker is 5.3 dB softer.** Its automatic volume is off by default. The scores do not show this, because every clip is brought to one level first.
+- **A listening Brmble is less steady when three recordings run at a time.** It holds only a few milliseconds of sound, so it has to change its delay when packets or its own thread come late. Mumble holds more, and hardly shows this (the reason is *inferred*).
+
+| What was found | Listener is Mumble, one at a time | Listener is Brmble, one at a time | Listener is Mumble, three at a time | Listener is Brmble, three at a time |
+|---|---|---|---|---|
+| Recordings | 20 | 20 | 60 | 60 |
+| Mismatches, small changes followed | 0 | 2 | 3 | **138**, in 30 recordings |
+| Mismatches, small changes not followed | 0 | 56 | 15 | **2138** |
+| Clicks (discontinuities) | 0 | 0 | 4 | **15** |
+| Jumps of the delay | 0 | 0 | 0 | **6** |
+| Gaps | 0 | 0 | 0 | 0 |
+| Loudspeaker of the listener reports a dropout | not counted by Mumble | 1 recording | not counted by Mumble | **14 recordings** |
+| Loudspeaker of a talking Brmble reports a dropout | 0 of 10 recordings | 0 of 10 | 4 of 30 | 4 of 30 |
+| Frames of 10 ms that the listener filled in | not counted by Mumble | 0 | not counted by Mumble | 12, in 11 recordings |
+
+- **It comes with several recordings at a time, not with the text** (*measured*). That the load of the computer causes it is *inferred*. The ten texts that were recorded both ways have 2 mismatches one at a time and 41 three at a time, with a listening Brmble. The computer was 23 to 28% busy with one recording and 40 to 50% with three. The log of Brmble shows it too: 0 to 3 changes of speed in a call when it was alone, and up to 11 with three at a time.
+- **Devices of Brmble that reported a dropout themselves, by combination:** 3 from Mumble to Brmble, all at the listener. 4 from Brmble to Mumble, all at the talker. 16 from Brmble to Brmble: 12 at the listener and 4 at the talker. The loudspeaker of the talker is not recorded. No microphone reported one.
+- **The scores do not show it.** For those ten texts they are the same both ways to within 0.02. Whether people hear it is not known.
+- **It is not known if this got worse in newer versions.** The series of 26 recordings below, with the same small blocks, was made one at a time only. The first results, with several at a time, had blocks of 10 ms and a less busy computer.
+- **Nor is it known on a real sound device.** Here Brmble plays in rounds of 1 ms, because the virtual device asks for small blocks.
+- **Outside the ranges of Mumble:** the drift in 7 of 30 recordings from Mumble to Brmble and in 13 of 30 from Brmble to Brmble, at most 210 millionths. The changes of the delay probably cause this (*inferred*). Sound above the voice band in 2, 1 and 4 of 30, in the order of the table. The cause of that was not looked for.
+
+**Brmble beside Opus alone looks much worse than before.** In a good network, Brmble to Brmble should give exactly what Opus alone makes of the same speech. Now 48,213 of 82,801 packets with sound (58.2%) differ from it by more than -30 dB. In the first 40 recordings that was 0.9%. More than -10 dB, as a lost or changed packet does, is 31,964 now and was 3 then. (The report itself says 31,895. It counts a text only once if both sessions have it.)
+
+Most of that comes from the way of measuring. `bare.py` lays the whole recording beside Opus with one delay, so after a change of delay everything counts as different. So it was measured once more with a delay that follows. Each packet got its delay only from the packets beside it, so a damaged packet cannot hide itself (*measured* afterwards on the same recordings; not a part of the harness):
+
+| Brmble to Brmble | Over -30 dB, one delay | Over -10 dB, one delay | Over -30 dB, delay follows | Over -10 dB, delay follows |
+|---|---|---|---|---|
+| One at a time, 10 recordings | 13.9% (0.4 to 51.5% per recording) | 0.3% | 1.2% | 5 packets (0.02%) |
+| Three at a time, 30 recordings | 73.8% (28 to 99%) | 52% (464 to 2,020 packets per recording) | **19.9%** | **1,106 packets (1.8%)** |
+
+- **What it says:** most of the speech is what Opus makes of it, only a little earlier or later. But with three at a time not everything is explained.
+- **Where the rest is:** in four of those recordings 362 of the 363 packets over -10 dB lie within about 60 ms of a place where the delay moves. That is where Brmble plays faster or slower, or cuts or repeats sound. So the sound itself is changed there (*inferred*). A part can also be the measure, because a packet in which the delay moves has no single delay.
+- **What it does not say:** whether anybody hears that. A small shift in time already gives a large difference in this measure. The scores are the same.
+- **The first 40 recordings are no fair comparison:** the sound device had blocks of 10 ms for a listening Brmble then, and 0.5 ms now, and the computer was less busy.
+
+**What follows from it:** the steadiness of a listening Brmble with several recordings at a time has to be looked at in the engine and its sound backend. The harness only shows that it is there.
 
 ### First results, at 40 kb/s in a good network
 
@@ -683,6 +808,7 @@ Nothing here is in the repository. `harness fetch` downloads it to `data/` and c
 | Set | Used | Licence, read at the source |
 |---|---|---|
 | [VCTK 0.92](https://datashare.ed.ac.uk/handle/10283/3443), microphone 2, 48 kHz | All 108 speakers with this microphone. 6501 files, 762 MB, and 7925 for the false alarms, 939 MB, of which 181 are in both. Only these are fetched from the 11 GB archive | CC BY 4.0. Veaux, Yamagishi, MacDonald, University of Edinburgh |
+| [SLR83](https://www.openslr.org/83/), British and Irish English, 48 kHz | 96 speakers. 1173 files, 445 MB. Only with `harness fetch --slr83`, one file at a time, because that server refuses more | CC BY-SA 4.0. Demirsahin, Kjartansson, Gutkin, Rivera, Google |
 | [PLC Challenge 2022](https://github.com/microsoft/PLC-Challenge) blind set references | 48 clips, 233 MB archive | The repository is MIT. Its paper calls the source a public domain podcast set (LibriVox). There is no separate statement for the audio |
 
 Every speaker has one task:
@@ -692,16 +818,20 @@ Every speaker has one task:
 | `calibration` | 10 | Limits, and all development |
 | `evaluation` | 24 | The first rehearsal, on 2026-12-28. Since then the limits for whole pieces. Also part of `false_alarms` |
 | `false_alarms` | 28 | Ten hours in which no sentence repeats: all speech of the evaluation speakers and of 4 of `rehearsal`. Only `harness false-alarms` may use it, and it gives totals |
-| `rehearsal` | 10 | The second rehearsal, and nothing else: all speakers that the other lists do not have. 43 to 49 sentences each, drawn on 2026-12-28 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4, G) |
+| `rehearsal` | 10 | The second rehearsal, on 2026-12-29. That used them up: they can never prove anything again. All speakers that the other lists do not have. 43 to 49 sentences each, drawn on 2026-12-28 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4, G) |
+| `rehearsal-3`, `-4`, `-5` | 30 each | The next rehearsals, from SLR83: at most three, in this order. About 11 sentences each, drawn on 2026-12-29 before any of it was heard or measured |
+| `check` | 6 | From SLR83 too: whether that collection has something that disturbs a measure. No result is made from them |
 | `proof` | 64 | The self-test, and nothing else. Each has 40 sentences: 20 of the first draw and 20 of a second one, made on 2026-12-27 for 512 pieces instead of 128 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4) |
 
 ## The final proof
 
 The proof speakers can prove something only once, so there is one command for them, without options: `uv run harness proof`. It makes the 512 recordings and gives the verdict. [config/proof.json](config/proof.json) declares what it does: the plan, the speech and the limits by hash, how the faults are placed, and what counts as a pass. That was written before anybody saw a result.
 
-**The limits are frozen since 2026-12-28,** in place of those of the day before. `limits_sha256` is the hash of all of `limits.json`, the counted false alarms included. If one number in it changes, the command refuses.
+**The limits were frozen on 2026-12-28,** in place of those of the day before. On 2026-12-29 one was added, `left_over_db`, and no other changed. They are frozen again after the count. `limits_sha256` is the hash of all of `limits.json`, the counted false alarms included. If one number in it changes, the command refuses.
 
 **`uv run harness rehearsal` comes first,** once, on the ten speakers that are in no other list. It has the same lock, with its own declaration in [config/rehearsal.json](config/rehearsal.json): 120 recordings, 120 pieces for each profile, and 60 mixes of talkers. It proves nothing. It says whether the proof has a fair chance, by a rule that was fixed before it: [document 03, section 8.4, G](../docs/research/03-automated-audio-testing.md). Its three outcomes are "pass", "not passed" (the owner chooses) and "fail". What follows here holds for both.
+
+**That rehearsal did not pass, and those ten speakers are used up.** So `harness rehearsal` goes on with the lists of the next collection, each with its own declaration, [rehearsal-3.json](config/rehearsal-3.json) to `rehearsal-5.json`. On 2026-12-29 the owner agreed to how it goes on ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4, H): the detector for swapped packets gets a second one beside it, for the way Brmble sends only. Then come at most three rehearsals with new voices from another collection, each with 30 speakers and 4 pieces of each. A list only opens for a repaired and frozen instrument, and after two that did not pass the owner is asked again. A failure stays a failure, whatever its cause was. **Reviewed, and frozen on 2026-12-30:** [rehearsal-3.json](config/rehearsal-3.json) declares the limits and those of the check. It does not start yet. First come the count of false alarms, with its outcome in the limits and in the declaration, and the check of the collection. In the other two lists and in `proof.json` `limits_sha256` is empty, so those do not start either. The command itself guards the order: it takes the next list only when `check.json` has a pass with this very instrument, or a decision of the owner with its date, when its declaration says what was `repaired` and how it was `reviewed`, never for an instrument that a rehearsal has judged, and the third after two failures only with an `owner_decision`.
 
 **The proof starts only after a rehearsal that passed.** After "not passed" it needs what the owner decided, written as `owner_decision` in `proof.json`. After "fail" it never starts.
 
@@ -721,7 +851,7 @@ It starts only when no limit is listed under `not_final`, speech, limits and pla
 
 Until there is a verdict, nothing else can open these speakers. The lock is where a sentence is read (`corpus.load_vctk`) and where a recording is taken apart (`trials.rig_case`), so it also holds for scripts outside the harness, such as `crates/brmble-testkit/compare/speech.py`. The speech of `false-alarms` has the same lock, and no result ever opens it. `harness analyse` does not know whose speech it gets: it opens any file. So do not use it on `out/proof` or `out/rehearsal-of-ten`. Every command that needs the corpus also checks the SHA-256 of all its files, these speakers included. That reads their bytes and measures nothing. After it they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has none left.
 
-**Only one at a time.** `proof.lock`, `rehearsal.lock` and `false_alarms.lock` in the data folder exist while such a command runs, from reading its declaration until the result is written. After a crash the file stays, and the message says which file to delete.
+**Only one at a time.** `proof.lock`, one such file for every rehearsal, and `false_alarms.lock` in the data folder exist while such a command runs, from reading its declaration until the result is written. After a crash the file stays, and the message says which file to delete.
 
 ## Tests
 

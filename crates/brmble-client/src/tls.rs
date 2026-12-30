@@ -258,6 +258,51 @@ async fn connect(
     target: Target,
     events: &EventSender,
 ) -> Result<Option<TlsStream<TcpStream>>, ConnectionError> {
+    match secure(&target).await {
+        Ok(Secure {
+            stream,
+            certificate,
+            local,
+            server,
+        }) => {
+            let connected = TcpEvent::Connected {
+                certificate,
+                local,
+                server,
+            };
+            events.send(connected).await;
+            Ok(Some(stream))
+        }
+        Err(NotSecure::OtherCertificate(certificate)) => {
+            events.send(TcpEvent::OtherCertificate(certificate)).await;
+            Ok(None)
+        }
+        Err(NotSecure::Failed(error)) => Err(error),
+    }
+}
+
+/// TLS is up, and nothing was sent after the handshake.
+pub(crate) struct Secure {
+    pub stream: TlsStream<TcpStream>,
+    pub certificate: Fingerprint,
+    pub local: IpAddr,
+    pub server: SocketAddr,
+}
+
+pub(crate) enum NotSecure {
+    /// Not the certificate that we expect. The handshake was broken off before our own certificate was sent.
+    OtherCertificate(Fingerprint),
+    Failed(ConnectionError),
+}
+
+impl From<ConnectionError> for NotSecure {
+    fn from(error: ConnectionError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Name lookup, TCP and TLS.
+pub(crate) async fn secure(target: &Target) -> Result<Secure, NotSecure> {
     let ServerAddress { host, port } = &target.server;
     let addresses: Vec<_> = tokio::net::lookup_host((host.as_str(), *port))
         .await
@@ -292,21 +337,17 @@ async fn connect(
         .connect(name, stream)
         .await;
     match (handshake, verifier.presented.get()) {
-        (Ok(stream), Some(certificate)) => {
-            let connected = TcpEvent::Connected {
-                certificate: *certificate,
-                local,
-                server,
-            };
-            events.send(connected).await;
-            Ok(Some(stream))
-        }
+        (Ok(stream), Some(certificate)) => Ok(Secure {
+            stream,
+            certificate: *certificate,
+            local,
+            server,
+        }),
         (Err(_), Some(certificate)) if target.certificate.is_some_and(|c| c != *certificate) => {
-            events.send(TcpEvent::OtherCertificate(*certificate)).await;
-            Ok(None)
+            Err(NotSecure::OtherCertificate(*certificate))
         }
-        (Err(error), _) => Err(ConnectionError::Tls(error.to_string())),
-        (Ok(_), None) => Err(ConnectionError::Tls("server has no certificate".into())),
+        (Err(error), _) => Err(ConnectionError::Tls(error.to_string()).into()),
+        (Ok(_), None) => Err(ConnectionError::Tls("server has no certificate".into()).into()),
     }
 }
 

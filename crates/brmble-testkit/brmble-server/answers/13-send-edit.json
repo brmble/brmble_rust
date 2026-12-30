@@ -1,0 +1,25 @@
+{
+  "request": {
+    "method": "PUT",
+    "path": "/_matrix/client/v3/rooms/%21Hz90oR8GVBbKqolh80%3Aprobe.test/send/m.room.message/3b6ffc747bb75762",
+    "body": {
+      "msgtype": "m.text",
+      "body": "* better",
+      "m.new_content": {
+        "msgtype": "m.text",
+        "body": "better"
+      },
+      "m.relates_to": {
+        "rel_type": "m.replace",
+        "event_id": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ"
+      }
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "event_id": "$wBGvUI7PMy_aMXpx9DOon3qYK47Zf5baDvT4vkJkVjw"
+  }
+}

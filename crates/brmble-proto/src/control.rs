@@ -12,8 +12,12 @@ use crate::MAX_UDP_PACKET;
 /// Longest content of a frame, the limit in Mumble's `Connection.cpp`.
 pub const MAX_FRAME: usize = 0x7f_ffff;
 
+/// Longest `TextMessage` that is read. A picture of the size that the old client sends fits in.
+pub const MAX_TEXT_FRAME: usize = 256 * 1024;
+
 const HEADER: usize = 6;
 const TUNNEL: u16 = 1;
+const TEXT: u16 = 11;
 
 /// The types generated from Mumble's `Mumble.proto`. `build.rs` leaves out what we do not use, and
 /// makes text fields bytes.
@@ -84,6 +88,7 @@ control_messages! {
         ChannelState = 7,
         UserRemove = 8,
         UserState = 9,
+        TextMessage = 11,
         PermissionDenied = 12,
         CryptSetup = 15,
         CodecVersion = 21,
@@ -113,6 +118,8 @@ pub enum Frame {
     Tunnel(Vec<u8>),
     /// A `UDPTunnel` above [`MAX_UDP_PACKET`]. Its content was thrown away.
     OversizedTunnel,
+    /// A `TextMessage` above [`MAX_TEXT_FRAME`]. Its content was thrown away.
+    OversizedText,
     Control(ControlMessage),
 }
 
@@ -170,7 +177,11 @@ impl FrameDecoder {
             if length > MAX_FRAME {
                 return Err(FrameError::TooLong(announced));
             }
-            let oversized = kind == TUNNEL && length > MAX_UDP_PACKET;
+            let oversized = match kind {
+                TUNNEL => length > MAX_UDP_PACKET,
+                TEXT => length > MAX_TEXT_FRAME,
+                _ => false,
+            };
             let wanted = kind == TUNNEL || ControlMessage::is_used(kind);
 
             let part = take(input, length - self.received);
@@ -186,7 +197,10 @@ impl FrameDecoder {
             self.header_length = 0;
             self.received = 0;
             if oversized {
-                return Ok(Some(Frame::OversizedTunnel));
+                return Ok(Some(match kind {
+                    TEXT => Frame::OversizedText,
+                    _ => Frame::OversizedTunnel,
+                }));
             }
             if kind == TUNNEL {
                 return Ok(Some(Frame::Tunnel(content)));
@@ -207,7 +221,7 @@ fn take<'a>(input: &mut &'a [u8], count: usize) -> &'a [u8] {
     part
 }
 
-/// Hides everything in messages that can carry passwords, tokens or keys.
+/// Hides everything in messages that can carry passwords, tokens, keys or texts of people.
 macro_rules! opaque_debug {
     ($($name:ident)*) => {$(
         impl fmt::Debug for messages::$name {
@@ -218,7 +232,7 @@ macro_rules! opaque_debug {
     )*};
 }
 
-opaque_debug! { Authenticate CryptSetup }
+opaque_debug! { Authenticate CryptSetup TextMessage }
 
 #[cfg(test)]
 mod tests {
@@ -317,6 +331,36 @@ mod tests {
     }
 
     #[test]
+    fn oversized_text_is_skipped() {
+        let text = |length: usize| {
+            let message = messages::TextMessage {
+                message: vec![b'a'; length],
+                ..Default::default()
+            };
+            ControlMessage::from(message)
+        };
+        // The key and a length in 3 bytes.
+        let fits = text(MAX_TEXT_FRAME - 4);
+        let stream = [
+            fits.to_frame(),
+            text(MAX_TEXT_FRAME - 3).to_frame(),
+            ping().to_frame(),
+        ]
+        .concat();
+        let expected = vec![
+            Frame::Control(fits),
+            Frame::OversizedText,
+            Frame::Control(ping()),
+        ];
+        assert_eq!(decode(&[&stream]), Ok(expected));
+
+        let mut decoder = FrameDecoder::default();
+        let big = frame(TEXT, &[1; MAX_TEXT_FRAME + 1]);
+        assert_eq!(decoder.next(&mut &big[..MAX_TEXT_FRAME]), Ok(None));
+        assert_eq!(decoder.content.capacity(), 0, "skipped bytes are not kept");
+    }
+
+    #[test]
     fn known_message_that_does_not_parse_is_an_error() {
         // Field 1 says it has 100 bytes, but there are 2.
         let stream = frame(15, &[1 << 3 | 2, 100, 0, 0]);
@@ -326,7 +370,7 @@ mod tests {
     /// The server passes on text from users without checking it, see `build.rs`.
     #[test]
     fn text_that_is_not_utf8_does_not_break_a_message() {
-        for (kind, field) in [(4, 2), (8, 3), (9, 14), (12, 4)] {
+        for (kind, field) in [(4, 2), (8, 3), (9, 14), (11, 5), (12, 4)] {
             let stream = frame(kind, &[8, 1, field << 3 | 2, 2, 0xff, 0xfe]);
             assert_eq!(decode(&[&stream]).unwrap().len(), 1, "type {kind}");
         }

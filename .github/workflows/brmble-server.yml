@@ -1,0 +1,32 @@
+name: Brmble server
+
+# Asks a real Brmble server what the chat of our client needs, and keeps the answers for our tests. The
+# server runs in this job only, with secrets and users made for it. By hand, and when the probe changes.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/brmble-server.yml
+      - crates/brmble-testkit/brmble-server/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: brmble-server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Ask the server
+        run: python3 crates/brmble-testkit/brmble-server/probe.py answers
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: answers
+          path: answers
+          if-no-files-found: ignore

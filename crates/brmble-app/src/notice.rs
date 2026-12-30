@@ -27,6 +27,49 @@ pub enum Notice {
     Storage(String),
     /// Nobody can compare the certificate of the server with an earlier one.
     FirstVisit,
+    /// There is a new version of Brmble, or there was one.
+    Update(News),
+}
+
+/// What the user hears about a new version. The versions are as in `0.1.0-test.15`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum News {
+    There {
+        new: String,
+        ours: String,
+        can: Can,
+    },
+    /// It comes in, so many megabytes.
+    Loads {
+        new: String,
+        done: u64,
+        all: u64,
+    },
+    /// It is on the disk.
+    Ready {
+        new: String,
+    },
+    OtherCopy,
+    Failed {
+        reason: String,
+        ours: String,
+    },
+    /// It did not start, so this is the old version again.
+    CameBack {
+        new: String,
+        ours: String,
+    },
+    /// As before, but nobody could put the old version back in its place in this folder.
+    LeftBehind(String),
+}
+
+/// Whether the user can have the new version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Can {
+    Now,
+    AfterTheCall,
+    /// Not from here: we may not write in our folder.
+    Never,
 }
 
 /// Why a device does not work.
@@ -50,6 +93,14 @@ pub enum Act {
     TryKey,
     ChooseKey,
     Close,
+    /// Gets the new version.
+    Update,
+    UpdateAgain,
+    /// Closes the window, and the new version opens another one.
+    Restart,
+    OpenPage,
+    /// As [`Close`](Self::Close), for something that comes back.
+    Later,
 }
 
 impl Act {
@@ -61,6 +112,11 @@ impl Act {
             Self::TryKey => "Try again",
             Self::ChooseKey => "Choose a key",
             Self::Close => "OK",
+            Self::Update => "Update",
+            Self::UpdateAgain => "Try again",
+            Self::Restart => "Restart",
+            Self::OpenPage => "Open the page",
+            Self::Later => "Later",
         }
     }
 }
@@ -80,6 +136,7 @@ impl Notice {
             Self::Channel(_) => "channel",
             Self::Storage(_) => "storage",
             Self::FirstVisit => "first-visit",
+            Self::Update(_) => "update",
         }
     }
 
@@ -120,6 +177,7 @@ impl Notice {
                                  later, Brmble asks you first"
                     .into()
             }
+            Self::Update(news) => news.text(),
         }
     }
 
@@ -135,6 +193,7 @@ impl Notice {
             Self::TalkKey(_) => &[Act::TryKey],
             Self::KeyForgotten => &[Act::ChooseKey, Act::Close],
             Self::Channel(_) | Self::Storage(_) | Self::FirstVisit => &[Act::Close],
+            Self::Update(news) => news.acts(),
         }
     }
 
@@ -152,7 +211,8 @@ impl Notice {
             | Self::KeyForgotten
             | Self::Channel(_)
             | Self::Storage(_)
-            | Self::FirstVisit => false,
+            | Self::FirstVisit
+            | Self::Update(_) => false,
         }
     }
 
@@ -160,9 +220,60 @@ impl Notice {
     pub fn is_trouble(&self) -> bool {
         let fine = matches!(
             self,
-            Self::Tunnel | Self::Bluetooth { .. } | Self::FirstVisit
+            Self::Tunnel
+                | Self::Bluetooth { .. }
+                | Self::FirstVisit
+                | Self::Update(News::There { .. } | News::Loads { .. } | News::Ready { .. })
         );
         !fine
+    }
+}
+
+impl News {
+    fn text(&self) -> String {
+        match self {
+            Self::There { new, ours, can } => match can {
+                Can::Now => format!("Brmble {new} is there. You have {ours}"),
+                Can::AfterTheCall => {
+                    format!("Brmble {new} is there. You can update after you leave")
+                }
+                Can::Never => {
+                    format!("Brmble {new} is there, but Brmble cannot write in its own folder")
+                }
+            },
+            Self::Loads { new, done, all } => {
+                format!("Downloading Brmble {new}: {done} of {all} MB")
+            }
+            Self::Ready { new } => {
+                format!("Brmble {new} is ready. Brmble closes and opens again")
+            }
+            Self::OtherCopy => "Another copy of Brmble runs. Close it first".into(),
+            Self::Failed { reason, ours } => {
+                format!("The update did not work: {reason}. You still have {ours}")
+            }
+            Self::CameBack { new, ours } => {
+                format!("Brmble {new} did not start here. You have {ours} again")
+            }
+            Self::LeftBehind(folder) => format!(
+                "An update went wrong. Close Brmble, and in the folder {folder} move the file old.exe from \
+                 \"Brmble update\" to the place of Brmble.exe"
+            ),
+        }
+    }
+
+    fn acts(&self) -> &'static [Act] {
+        match self {
+            Self::There { can, .. } => match can {
+                Can::Now => &[Act::Update, Act::Later],
+                Can::AfterTheCall => &[],
+                Can::Never => &[Act::OpenPage, Act::Later],
+            },
+            Self::Loads { .. } | Self::LeftBehind(_) => &[],
+            Self::Ready { .. } => &[Act::Restart, Act::Later],
+            Self::OtherCopy => &[Act::UpdateAgain, Act::Later],
+            Self::Failed { .. } => &[Act::UpdateAgain, Act::OpenPage],
+            Self::CameBack { .. } => &[Act::Close],
+        }
     }
 }
 

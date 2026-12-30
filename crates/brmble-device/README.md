@@ -308,8 +308,12 @@ silence too: a computer that stops for a moment often leaves two or three holes.
 **Then it goes back**, one step at a time (`src/caution.rs`):
 
 - **After a quiet minute.** Quiet means that no round would have gone wrong with that step less. The buffer tells that:
-  if there was always a period left, a period less would have been enough. What lies in the ring only counts if it was
-  there because the buffer was full. If it came later, the device could not have it for its round. For the first step it
+  if there was always a period left, a period less would have been enough. A device that always has more than one
+  ready needs more than exactly one left, because there an empty buffer is no normal end of a round. A USB device with
+  rounds of 2 ms took nothing in 1% of them and 4 ms soon after, and each time that a period less was tried, there was
+  silence within 7 s (*measured*, in a call of 15 minutes). It keeps that period now, 2 ms. What lies in the ring only
+  counts if it was there because the buffer was full. If it came later, the device could not have it for its round.
+  For the first step it
   is the time: both threads were done within 5 ms. So a computer that stays too busy keeps what it needs, and no hole is
   made to find out.
 - **Later each time.** If the shortage comes back after a step down, the next wait is twice as long: 1, 2, 4, ... up to
@@ -369,7 +373,7 @@ Holes per hour, and in the first two rows the delay in ms one second later. It i
   `a_long_hold_up_that_comes_back_is_heard_less_in_the_end` show what the rule does now.
 
 Each fault is counted in `Stats`: `underruns` if the playout thread was too late, `late` if it was the audio thread,
-also when that was because its timer ended late. `Stats::missed` and `Stats::starved` are the frames of silence that go
+also when that was because its timer ended late, or if PulseAudio passed our sound on too late. `Stats::missed` and `Stats::starved` are the frames of silence that go
 with it.
 
 **The shortest silence that is counted.** The device takes a whole round, or what is there. So if its buffer is empty
@@ -381,6 +385,9 @@ position do not matter for that. The position is needed for the rest:
 | Normal, with a period of 7 or 10 ms | 1 frame |
 | The audio thread was so late that it saw several rounds as one | half a round, and usually whole rounds are missing then |
 | Another program made the rounds shorter, and longer again while sound was missing | 0.35 ms |
+
+A hole that arises inside Windows, after our buffer, is not counted. Windows gives no notice of it, and the position alone
+proves nothing: it can fall 8 ms behind without any silence in our buffers, see [above](#where-the-delay-is).
 
 What remains: in the last row less than 0.35 ms is not seen, and a step of the USB driver within 3 rounds of it can
 count as 1 ms of silence. If the rounds get shorter at the very moment that sound is missing, too much is counted, but
@@ -565,6 +572,32 @@ not contain it, and only the example `brmble-pulse` of `brmble-cli` uses it.
   with a real PulseAudio, in turns with the version before): 8 of the tests had to be repeated and 6 with the version
   before, nearly all because a thread was late. At most 372 frames too much were counted as silence, and 307 before. So
   few runs cannot exclude a small difference.
+- **The server says when it ran dry.** With rounds of 1 ms a part of our sound is always on its way to the server. If that
+  comes too late the device is silent, but our own view of the buffer never is empty. Such a hole was not counted, and
+  what it cost was taken for drift of the clock. In a test that holds up everything that we send for 9 ms, 50 of 50 holes
+  of 4.5 to 5.5 ms were missed (*measured*, PulseAudio 16.1). Now the notice of the server counts. It says that there was
+  a hole and not how long it was, so the length comes from the clock, from the round in which our thread was the least
+  late. That takes 4 rounds. In the same test 75 of 75 holes were counted, and the silence of every five of them was right
+  to within 9 samples (*measured*). Holes that begin at most 3 rounds after the last one count as one, with the silence
+  of all of them. Such a hole counts as `late`, and like every other one it makes the buffer a step longer for a while.
+- **Who makes the holes in the test rig is mostly not known.** In 30 calls in the rig, three at a time on a quiet PC,
+  Brmble counted 43 holes in the loudspeaker, 87 ms together, in 27 of the calls. Beside each call a small program read
+  every 5 ms how long each thread had been ready and got no processor (*measured*). In the 25 ms before a hole, 1 ms or
+  more of that was found for:
+
+  | Who had to wait | Holes | Together |
+  |---|---|---|
+  | Our audio thread or our playout thread | 3 | 5.2 ms |
+  | PulseAudio | 2 | 2.6 ms |
+  | Both | 2 | 7.0 ms |
+  | None of them, but that small program was itself more than 2 ms late | 6 | 34.3 ms |
+  | Nobody | 30 | 38.0 ms |
+
+  At moments without a hole, one of the first four was found in 0.4% of the cases. For the last 30 no cause can be named.
+  Around the 43 holes the longest time between two rounds of the audio thread was 4.3 ms (median), and it should be 1 ms.
+  So it was woken late, and Linux saw nobody waiting. That is what it looks like if the virtual machine in which Docker
+  runs gets no processor (*inferred*). In 8 of the 30, our playout thread also answered the audio thread more than 1 ms
+  late, so a part of ours is not excluded. Nothing was changed because of this.
 - **After an empty buffer `heard_at` is an estimate**, because nobody knows when the device looks into it again.
   *Measured* by comparing the first delivery at a start or after a hole with the ten after it, 160 for each row:
 

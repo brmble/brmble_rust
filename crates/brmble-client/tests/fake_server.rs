@@ -8,7 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brmble_client::*;
-use brmble_testkit::fake_server::{FakeServer, Seen};
+use brmble_proto::control::messages::{TextMessage, UserState};
+use brmble_testkit::fake_server::{FakeServer, Seen, WELCOME};
 use brmble_testkit::relay::Relay;
 use common::call::{self, Case};
 use common::*;
@@ -397,6 +398,67 @@ fn item_09_nothing_leaves_once_muting_returned() {
     assert_eq!(heard(&muted), 0, "speech of a muted user");
 }
 
+#[test]
+fn text_goes_both_ways() {
+    let (fake, server) = start();
+    common::text_goes_both_ways(&server);
+    assert_eq!(fake.count(|seen| matches!(seen, Seen::Text { .. })), 14);
+    assert_eq!(fake.count(|seen| matches!(seen, Seen::Dropped(_))), 0);
+}
+
+#[test]
+fn the_welcome_text_arrives() {
+    let (_fake, server) = start();
+    let mut anna = TestUser::start(config(&server, "anna"));
+    anna.wait("welcome", SOON, |event| {
+        *event == Event::Welcome(WELCOME.into())
+    });
+}
+
+/// Nobody reads what others write, and it does not stop. Voice, events and commands go on as before.
+#[test]
+fn limits_a_flood_of_text_disturbs_nobody() {
+    const TEXTS: u64 = 5000;
+    let (fake, server) = start();
+    let mut users = ["anna", "ben"].map(|name| TestUser::online(&server, name));
+    warm_up(&mut users, Route::Udp);
+    let [anna, ben] = &mut users;
+    let session = fake.session_of("anna").unwrap();
+    let text = TextMessage {
+        channel_id: Some(0),
+        message: "<b>a &lt;".repeat(1000).into(),
+        ..Default::default()
+    };
+    let huge = TextMessage {
+        message: vec![b'<'; 300 * 1024],
+        ..text.clone()
+    };
+    let talker = ben.talk();
+    anna.hears_over_udp("ben");
+    fake.tell(session, vec![huge.into()]);
+    for _ in 0..TEXTS / 50 {
+        fake.tell(session, vec![text.clone().into(); 50]);
+    }
+    let deadline = Instant::now() + SOON;
+    let mut before = anna.hears("ben").sequence;
+    while anna.texts.missed() < TEXTS + 1 - 64 {
+        assert!(Instant::now() < deadline, "{} missed", anna.texts.missed());
+        let asked = Instant::now();
+        anna.client.snapshot();
+        assert!(asked.elapsed() < secs(1));
+        let sequence = anna.hears("ben").sequence;
+        assert_eq!(sequence, before + 2, "a packet is missing");
+        before = sequence;
+    }
+    ben.stop(talker);
+    let mut read = 0;
+    while let Some(text) = anna.texts.try_recv() {
+        assert!(text.text.starts_with("a <a <"));
+        read += 1;
+    }
+    assert_eq!((read, anna.texts.missed()), (64, TEXTS + 1 - 64));
+}
+
 /// Every question of 6 bytes asks for an answer of 24. Without a limit they fill our memory.
 #[test]
 fn limits_a_server_that_stops_reading_is_left() {
@@ -415,14 +477,69 @@ fn limits_a_server_that_stops_reading_is_left() {
 #[test]
 fn events_that_are_not_read_slow_the_server_down() {
     const CHANGES: usize = 40_000;
+    /// The last of so many changes has a number, as the name. The others are as small as they can be.
+    const NUMBERED: usize = 1000;
+    /// The client stops after about 12,000 events that nobody read. More than this never fits.
+    const STOPS: usize = 12_000;
+    const ROOM: usize = 16 * 1024;
+    let number = |user: &User| match user.name.as_str() {
+        "anna" => 0,
+        name => name.parse::<usize>().unwrap(),
+    };
     let (fake, server) = start();
     let mut anna = TestUser::online(&server, "anna");
     anna.catch_up();
     let session = fake.session_of("anna").unwrap();
-    fake.repeat_user(session, CHANGES);
-    thread::sleep(Duration::from_millis(500));
-    for _ in 0..CHANGES {
-        let event = anna.events.recv_timeout(SOON);
-        assert!(matches!(event, Some(Event::User { .. })), "{event:?}");
+    for number in 1..=CHANGES / NUMBERED {
+        fake.repeat_user(session, NUMBERED - 1);
+        let change = UserState {
+            session: Some(session),
+            name: Some(number.to_string().into()),
+            ..Default::default()
+        };
+        fake.tell(session, vec![change.into()]);
     }
+
+    // Until it handles nothing more, although it still runs and answers.
+    let deadline = Instant::now() + SOON;
+    let (mut handled, mut since) = (0, Instant::now());
+    while handled * NUMBERED < STOPS || since.elapsed() < Duration::from_secs(1) {
+        assert!(Instant::now() < deadline, "still busy after {handled}");
+        thread::sleep(Duration::from_millis(50));
+        let now = number(&anna.client.snapshot().users[&session]);
+        if now != handled {
+            (handled, since) = (now, Instant::now());
+        }
+    }
+    assert!(
+        handled * NUMBERED <= ROOM,
+        "the server did not have to wait"
+    );
+
+    let (mut changes, mut newest, mut asked) = (0, 0, None);
+    // For the next change. Reports keep coming, also if a change got lost.
+    let mut deadline = Instant::now() + SOON;
+    while changes < CHANGES {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match anna.events.recv_timeout(left) {
+            Some(Event::User { session: who, user }) if who == session => {
+                deadline = Instant::now() + SOON;
+                changes += 1;
+                let number = number(&user);
+                // The user is as after all that arrived together, so the number can be ahead.
+                assert!(
+                    number >= newest.max(changes / NUMBERED),
+                    "{number} at {changes}"
+                );
+                newest = number;
+            }
+            // The answer to a ping of ours can be anywhere in between, but only once.
+            Some(Event::Copies(CopyNews::Reported(answer))) => {
+                assert!(asked < Some(answer.asked), "{answer:?} after {asked:?}");
+                asked = Some(answer.asked);
+            }
+            event => panic!("{event:?} after {changes} changes"),
+        }
+    }
+    assert_eq!(newest, CHANGES / NUMBERED);
 }

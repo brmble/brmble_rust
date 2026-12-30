@@ -4,6 +4,7 @@
 //! The rest is for tests of the client: a small server and a router.
 
 pub mod echo;
+pub mod fake_chat;
 pub mod fake_server;
 pub mod network;
 pub mod path;

@@ -1,0 +1,119 @@
+{
+  "body": {
+    "next_batch": "346",
+    "rooms": {
+      "join": {
+        "!Hz90oR8GVBbKqolh80:probe.test": {
+          "unread_notifications": {
+            "highlight_count": 0,
+            "notification_count": 0
+          },
+          "timeline": {
+            "prev_batch": "321",
+            "events": [
+              {
+                "content": {
+                  "body": "hello <b> & é",
+                  "msgtype": "m.text"
+                },
+                "event_id": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ",
+                "origin_server_ts": 1798566225673,
+                "sender": "@1:probe.test",
+                "type": "m.room.message",
+                "unsigned": {
+                  "age": 3294,
+                  "transaction_id": "7c894fd387762e42"
+                }
+              },
+              {
+                "content": {
+                  "body": "[ben]: one < two\nhttps://a.example/?b=1&c=2",
+                  "msgtype": "m.text"
+                },
+                "event_id": "$pzB7nuHffyZj4fmTamKTGU75vET-pKlvUaROuaU_Goo",
+                "origin_server_ts": 1798566225690,
+                "sender": "@brmble:probe.test",
+                "type": "m.room.message",
+                "unsigned": {
+                  "age": 3277
+                }
+              },
+              {
+                "content": {
+                  "body": "[ben]: after it",
+                  "msgtype": "m.text"
+                },
+                "event_id": "$NOy4IgDsIZyhp-T8sOtYNxpa2iIfCMqbUpwo4IEmQP8",
+                "origin_server_ts": 1798566226885,
+                "sender": "@brmble:probe.test",
+                "type": "m.room.message",
+                "unsigned": {
+                  "age": 2082
+                }
+              },
+              {
+                "content": {
+                  "body": "* better",
+                  "m.new_content": {
+                    "body": "better",
+                    "msgtype": "m.text"
+                  },
+                  "m.relates_to": {
+                    "event_id": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ",
+                    "rel_type": "m.replace"
+                  },
+                  "msgtype": "m.text"
+                },
+                "event_id": "$wBGvUI7PMy_aMXpx9DOon3qYK47Zf5baDvT4vkJkVjw",
+                "origin_server_ts": 1798566228954,
+                "sender": "@1:probe.test",
+                "type": "m.room.message",
+                "unsigned": {
+                  "age": 13,
+                  "transaction_id": "3b6ffc747bb75762"
+                }
+              },
+              {
+                "content": {
+                  "body": "> hello\n\nyes",
+                  "m.relates_to": {
+                    "m.in_reply_to": {
+                      "event_id": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ"
+                    }
+                  },
+                  "msgtype": "m.text"
+                },
+                "event_id": "$a69bnHDWlw91RzWY94a3DrXBMi68mX7gW9PA0W4FLds",
+                "origin_server_ts": 1798566228959,
+                "sender": "@1:probe.test",
+                "type": "m.room.message",
+                "unsigned": {
+                  "age": 8,
+                  "transaction_id": "7d2de254eea29a87"
+                }
+              },
+              {
+                "content": {
+                  "m.relates_to": {
+                    "event_id": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ",
+                    "key": "👍",
+                    "rel_type": "m.annotation"
+                  }
+                },
+                "event_id": "$JoQURmineIRgThb_TH7nVFvO2XlQ-txWh7edNsKJH-w",
+                "origin_server_ts": 1798566228963,
+                "sender": "@1:probe.test",
+                "type": "m.reaction",
+                "unsigned": {
+                  "age": 4,
+                  "transaction_id": "f2374a944019a484"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "device_unused_fallback_key_types": null
+  }
+}

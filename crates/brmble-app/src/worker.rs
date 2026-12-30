@@ -7,12 +7,13 @@
 //! **What the window says about sound comes from the engine**, asked again in every round. An intent
 //! changes only what we want, and never the model.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::mem;
 use std::net::IpAddr;
+use std::sync::atomic::AtomicBool;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -25,17 +26,20 @@ use brmble_client::storage::{Protector, Secret};
 use brmble_client::talk_key::{Choosing, Key, Keyboard, NotChosen};
 use brmble_client::{
     Channel, ClientConfig, Clock, DenyType, Event, Events, Fingerprint, JoinError, OfflineReason,
-    ROOT_CHANNEL, Route, ServerAddress, Time, TransmitMode, User, UserHash, VoiceBlocked,
-    VoiceSettings,
+    ROOT_CHANNEL, Route, ServerAddress, TextTarget, Texts, Time, TransmitMode, User, UserHash,
+    VoiceBlocked, VoiceSettings,
 };
+use brmble_update::Version;
 use futures::channel::mpsc::Receiver;
 
+use crate::chat::{self, Person, Sending};
 use crate::files::{Access, Done, Files, Job, Kept, Opened, Place};
 use crate::key::{Choice, KeyWatch, Unchosen};
-use crate::link::{Asked, Back, Closed, Front, Intent, Password, link};
-use crate::model::{Login, Model, Stage, Strictness, Talk, Voice};
+use crate::link::{Asked, Back, Closed, Front, Intent, Password, Words, link};
+use crate::model::{Login, Looks, Model, Stage, Strictness, Talk, Voice};
 use crate::notice::Notice;
 use crate::sound::{self, Devices, KeptDevice, Lister, Side, Watch};
+use crate::update::{self, Swap, Updates};
 use crate::words::{self, Offline};
 
 /// How long a round waits for an intent while something goes on.
@@ -52,10 +56,15 @@ const LEVEL: Duration = Duration::from_millis(100);
 const AGAIN: Duration = Duration::from_millis(100);
 /// How often the list of devices is read while somebody looks at it.
 const LIST: Duration = Duration::from_secs(2);
+/// Texts that one round reads.
+const TEXTS: usize = 64;
 /// Every connection starts in the tunnel, so only a longer time is worth a message.
 const TUNNEL: Duration = Duration::from_secs(10);
 /// A server can send names of megabytes. Nobody can read more than this.
 const LONGEST_NAME: usize = 1000;
+/// After the settings were lost.
+const NO_UPDATES: &str =
+    "Brmble does not look for new versions until you choose that in the settings";
 /// `ChanACL::Enter` of Mumble.
 const ENTER: u32 = 4;
 /// How long the program waits at its end for the connection and the files.
@@ -71,21 +80,28 @@ pub struct Options {
     pub keyboard: Option<Arc<dyn Keyboard>>,
     /// Refuses every server that is not on this computer.
     pub only_here: bool,
+    /// Where new versions come from. Without it the program never looks for one, and does not speak of it.
+    pub updates: Option<update::Options>,
     /// What the last call says in [`Call::closed_without_answer`](brmble_client::call::Call::closed_without_answer).
     #[cfg(test)]
     pub unanswered: Arc<AtomicBool>,
 }
 
 /// The thread of the worker. Its side of the window has to be gone before [`finish`](Self::finish).
-pub struct Worker(JoinHandle<()>);
+pub struct Worker(JoinHandle<Option<Swap>>);
 
 impl Worker {
-    /// Waits until the connection is closed and everything is saved, but not without end.
-    pub fn finish(self) {
+    /// Waits until the connection is closed and everything is saved, but not without end. Gives the new
+    /// version that the user wants now. If something is not saved yet, there is none.
+    pub fn finish(self) -> Option<Swap> {
         let end = Instant::now() + FAREWELL;
-        while !self.0.is_finished() && Instant::now() < end {
+        while !self.0.is_finished() {
+            if Instant::now() >= end {
+                return None;
+            }
             thread::sleep(Duration::from_millis(5));
         }
+        self.0.join().ok().flatten()
     }
 }
 
@@ -95,11 +111,13 @@ pub fn start(options: Options) -> io::Result<(Front, Receiver<()>, Worker)> {
     let lister = Lister::start(move || Devices::list(&*backend))?;
     let mut state = State::new(files, options.backend, lister, options.only_here);
     state.keys.keyboard = options.keyboard;
+    state.updates = options.updates.map(Updates::new);
     #[cfg(test)]
     {
         state.unanswered = options.unanswered;
     }
     let (front, back, changes) = link(state.model.clone(), Instant::now());
+    state.keys.writes = back.writes();
     let thread = thread::Builder::new().name("brmble-app".into());
     let thread = thread.spawn(move || state.run(back))?;
     Ok((front, changes, Worker(thread)))
@@ -130,6 +148,7 @@ struct State {
     leaving: Vec<JoinHandle<()>>,
     sound: Sound,
     keys: Keys,
+    updates: Option<Updates>,
 }
 
 /// The talk key, with or without a call. **Nobody listens to the keyboard before there is a key, or
@@ -137,6 +156,8 @@ struct State {
 #[derive(Default)]
 struct Keys {
     keyboard: Option<Arc<dyn Keyboard>>,
+    /// The user writes a message.
+    writes: Arc<AtomicBool>,
     key: Option<Key>,
     /// Comes with the intent to choose a key.
     asked: Option<Asked>,
@@ -163,6 +184,9 @@ struct Sound {
 struct Call {
     voice: brmble_client::call::Call,
     events: Events,
+    texts: Texts,
+    /// How many texts got lost, as far as the model knows.
+    missed: u64,
     devices: mpsc::Receiver<(Direction, DeviceEvent)>,
     key: KeyWatch,
     line: Line,
@@ -284,10 +308,11 @@ impl State {
                 asked: None,
             },
             keys: Keys::default(),
+            updates: None,
         }
     }
 
-    fn run(mut self, mut back: Back) {
+    fn run(mut self, mut back: Back) -> Option<Swap> {
         let mut handled = 0;
         loop {
             let at = Instant::now();
@@ -335,6 +360,7 @@ impl State {
         for thread in self.leaving {
             let _ = thread.join();
         }
+        self.updates.and_then(Updates::into_swap)
     }
 
     /// Takes what came in. `true` means that there is more.
@@ -344,10 +370,12 @@ impl State {
             self.on_done(done);
         }
         let more = self.read_events(now);
+        self.read_texts();
         self.tell_levels(now);
         self.list_devices(now);
         self.read_choice(now);
         self.show(now);
+        self.show_update(now);
         more
     }
 
@@ -369,6 +397,48 @@ impl State {
             }
         }
         false
+    }
+
+    /// What others wrote. The queue has an end, so this has one too.
+    fn read_texts(&mut self) {
+        let online = self.model.stage == Stage::Online;
+        let here = self.model.own_channel().filter(|_| online);
+        if !self.model.chat.is_in(here) {
+            let chat = Arc::make_mut(&mut self.model.chat);
+            match here {
+                Some(channel) => chat.enter(channel),
+                None => chat.leave(),
+            }
+        }
+        let Some(call) = &mut self.call else {
+            return;
+        };
+        for _ in 0..TEXTS {
+            let Some(text) = call.texts.try_recv() else {
+                break;
+            };
+            Arc::make_mut(&mut self.model.chat).receive(text);
+        }
+        let missed = call.texts.missed();
+        if missed > call.missed {
+            Arc::make_mut(&mut self.model.chat).miss(missed - call.missed);
+            call.missed = missed;
+        }
+    }
+
+    fn say(&mut self, channel: u32, to: Option<Person>, words: String) {
+        let online = self.model.stage == Stage::Online;
+        let call = self.call.as_ref().filter(|_| online);
+        let target = match &to {
+            None => TextTarget::Channel(channel),
+            // If he is gone, the client says so. The channel is never the second choice.
+            Some(person) => TextTarget::User {
+                session: self.model.session_of(person).unwrap_or(person.session),
+                hash: Some(person.hash),
+            },
+        };
+        let id = call.map(|call| call.voice.send_text(target, words.clone()));
+        Arc::make_mut(&mut self.model.chat).say_to(channel, to, words, id);
     }
 
     /// Somebody is there. Whoever we know has the volume of the last time.
@@ -411,6 +481,41 @@ impl State {
         if let Some(devices) = sound.lister.answer() {
             sound.devices = devices;
         }
+    }
+
+    /// Somebody wants a connection, also if there is none yet. Then no new version may get in the way.
+    fn is_in_call(&self) -> bool {
+        let free = matches!(
+            self.model.stage,
+            Stage::Refused(_)
+                | Stage::Starting
+                | Stage::OldAccount(_)
+                | Stage::Connect
+                | Stage::Failed(_)
+                | Stage::Ended(_)
+        );
+        !free || self.call.is_some()
+    }
+
+    fn show_update(&mut self, now: Instant) {
+        let in_call = self.is_in_call();
+        let Some(updates) = &mut self.updates else {
+            return;
+        };
+        // Before that nobody knows whether the user wants this.
+        if self.model.stage == Stage::Starting {
+            return;
+        }
+        let (on, failed) = (!self.kept.no_update_check, &self.kept.failed_update);
+        let failed = failed.as_deref().and_then(Version::read);
+        updates.pass(now, on, in_call, failed);
+        self.model.restarts = updates.restarts();
+        self.model.settings.updates = Some(Looks {
+            on,
+            answered: updates.answered(now).map(|ago| ago.as_secs() / 60),
+        });
+        let news = updates.news(in_call);
+        set(&mut self.model, "update", news.map(Notice::Update));
     }
 
     /// The things that change without an event.
@@ -560,7 +665,9 @@ impl State {
                 question,
                 problem,
             } => {
+                let silent = kept.lost && kept.no_update_check && self.updates.is_some();
                 self.take(kept);
+                self.remember_failed();
                 if self.model.stage == Stage::Starting {
                     self.model.stage = if question {
                         Stage::OldAccount(None)
@@ -568,7 +675,10 @@ impl State {
                         Stage::Connect
                     };
                 }
-                self.complain(problem);
+                self.complain(problem.map(|problem| match silent {
+                    true => format!("{problem}. {NO_UPDATES}"),
+                    false => problem,
+                }));
             }
             Done::Opened { attempt, access } if attempt == self.attempt => match access {
                 Ok(Opened::Ready(access)) => self.dial(*access),
@@ -624,6 +734,16 @@ impl State {
                     self.complain(Some(problem.into()));
                 }
             }
+        }
+    }
+
+    /// The version that did not start here is not offered again, also not after the next start.
+    fn remember_failed(&mut self) {
+        let failed = self.updates.as_ref().and_then(Updates::failed);
+        let failed = failed.map(|failed| failed.to_string());
+        if failed.is_some() && failed != self.kept.failed_update {
+            self.kept.failed_update = failed;
+            self.keep();
         }
     }
 
@@ -820,12 +940,16 @@ impl State {
                 let StartedCall {
                     call: voice,
                     events,
+                    texts,
                     devices,
+                    ..
                 } = started;
                 voice.connect();
                 self.call = Some(Call {
                     voice,
                     events,
+                    texts,
+                    missed: 0,
                     devices,
                     key: KeyWatch::default(),
                     line: Line::new(),
@@ -860,6 +984,7 @@ impl State {
             },
             bluetooth: self.kept.headsets.ids(),
             keyboard: self.keys.keyboard.clone(),
+            writes: self.keys.writes.clone(),
             ..usual
         }
     }
@@ -922,6 +1047,24 @@ impl State {
             return;
         }
         match intent {
+            Intent::Say {
+                channel,
+                to,
+                words: Words(words),
+                ..
+            } => self.say(channel, to, words),
+            Intent::SayAgain(number) => {
+                let back = Arc::make_mut(&mut self.model.chat).take_back(number);
+                if let Some((channel, to, words)) = back {
+                    self.say(channel, to, words);
+                }
+            }
+            Intent::TakeBack(number) => {
+                Arc::make_mut(&mut self.model.chat).take_back(number);
+            }
+            Intent::Read { channel, number } => {
+                Arc::make_mut(&mut self.model.chat).read(channel, number);
+            }
             Intent::OldAccount(true) => {
                 self.model.stage = Stage::Starting;
                 self.files.send(Job::TakeOver(self.kept.clone()));
@@ -1062,7 +1205,31 @@ impl State {
                 // The list on the screen can be old.
                 self.sound.listed = self.sound.listed.filter(|_| !on);
             }
-            Intent::Close(seen) => self.model.other_notices.retain(|notice| *notice != seen),
+            Intent::Update => {
+                let in_call = self.is_in_call();
+                if let Some(updates) = &mut self.updates {
+                    updates.fetch(in_call);
+                }
+            }
+            Intent::Restart => {
+                let in_call = self.is_in_call();
+                if let Some(updates) = &mut self.updates {
+                    updates.restart(in_call);
+                }
+            }
+            Intent::LookForUpdates(on) => {
+                self.kept.no_update_check = !on;
+                self.keep();
+            }
+            Intent::Close(seen) => {
+                let here = self.model.other_notices.contains(&seen);
+                if let (Notice::Update(news), Some(updates), true) =
+                    (&seen, &mut self.updates, here)
+                {
+                    updates.close(news);
+                }
+                self.model.other_notices.retain(|notice| *notice != seen);
+            }
         }
     }
 
@@ -1227,7 +1394,10 @@ fn apply(
             } else {
                 &mut line.channels
             };
-            channels.insert(id, channel);
+            let is_new = channels.insert(id, channel).is_none();
+            if online && is_new {
+                Arc::make_mut(&mut model.chat).replace(&BTreeSet::from([id]));
+            }
         }
         Event::ChannelRemoved(id) => {
             let channels = if online {
@@ -1236,10 +1406,17 @@ fn apply(
                 &mut line.channels
             };
             channels.remove(&id);
+            if online {
+                Arc::make_mut(&mut model.chat).retain(|channel| channel != id);
+            }
         }
         Event::Online { session } => {
             model.users = mem::take(&mut line.users);
-            model.channels = mem::take(&mut line.channels);
+            let before = mem::replace(&mut model.channels, mem::take(&mut line.channels));
+            let channels = &model.channels;
+            let chat = Arc::make_mut(&mut model.chat);
+            chat.retain(|channel| channels.contains_key(&channel));
+            chat.replace(&chat::others(&before, channels));
             line.forget_levels();
             model.me = session;
             model.server = server_name(model, server);
@@ -1265,7 +1442,11 @@ fn apply(
             line.tunnel.get_or_insert(now);
         }
         Event::Route(Route::Udp) => line.tunnel = None,
-        Event::BandwidthLimit(_) | Event::Copies(_) => {}
+        Event::BandwidthLimit(_) | Event::Copies(_) | Event::Welcome(_) => {}
+        Event::TextSent(id) => Arc::make_mut(&mut model.chat).answer(id, Sending::Sent),
+        Event::TextNotSent { id, error } => {
+            Arc::make_mut(&mut model.chat).answer(id, Sending::Failed(error));
+        }
         Event::PermissionDenied {
             kind,
             permission,

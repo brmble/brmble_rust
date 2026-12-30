@@ -7,10 +7,12 @@
 //! | [`link`] | Intents to the worker, models and signs of life back |
 //! | [`worker`], [`files`] | The real client, and everything on the disk |
 //! | [`accounts`] | Who we are on a server |
+//! | [`chat`] | What people wrote since we came, in memory only, and what of it is new |
 //! | [`sound`] | Devices to choose from, why one does not work, how loud somebody is |
 //! | [`key`] | What the talk key does, why the microphone closed, how a choice ended |
 //! | `keyboard` | An imagined keyboard, for tests and the feature `driver` only |
 //! | [`demo`] | A made-up server, to look at every state |
+//! | [`update`] | A new version: when to look for it, and what may happen now |
 //! | `view` | The window itself, on Windows only |
 //!
 //! The window says about our own voice only what the engine confirmed. A click changes nothing by
@@ -22,6 +24,7 @@ compile_error!(
 );
 
 pub mod accounts;
+pub mod chat;
 pub mod demo;
 pub mod files;
 pub mod key;
@@ -31,6 +34,7 @@ pub mod link;
 pub mod model;
 pub mod notice;
 pub mod sound;
+pub mod update;
 #[cfg(windows)]
 pub mod view;
 pub mod words;

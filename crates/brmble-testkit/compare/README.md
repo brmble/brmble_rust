@@ -45,6 +45,41 @@ The receivers with the same length of packets get the same calls, so they can be
 
 The interval of a difference is a bootstrap over the 24 speakers, 4000 draws with a fixed seed. A speaker is drawn with all clips and both calls of each, because what one speaker says is not independent. Until 2026-12-28 the clips were drawn. Of the 24 intervals 16 became wider, and no end moved by more than 0.01.
 
+### Every clip was cut up to 10 ms too late
+
+**All scores that are published here come from clips that began up to 10 ms too late, and they stay as they are.** `brmble-sim` begins its sound with the first callback of the device, which comes a phase later than the speech. The delays in its log count from the start of the speech. `score.py` took them as places in the file. Now it takes the phase off, which it reads from what `brmble-sim` prints, and it stops if a call has none. `test_score.py` checks that with known phases, also with `brmble-sim` itself.
+
+The clip that was scored began too late by the phase of its call: 5 ms with one call, 2.5 and 7.5 ms with two, and 1 to 9 ms with five. On the same call that was the same for every cell. There is 100 ms around each clip, so no speech was cut off.
+
+**What it did to the scores.** The sound of the second exam and of the deciding cells of the trials was made again, and each clip was scored both ways. [measured, 2026-12-29, all on one computer with a processor of AMD. Cut as it was, it gave the published numbers of the exam again: no number in the table below by more than 0.005 off]
+
+- **ViSQOL did not notice.** It aligns the two sounds by itself. No mean moved by more than 0.0001 (N1 for four cells, N3-5 for M72 and MX34).
+- **PLCMOS did, without a direction.** One clip moves by 0.09 to 0.17 on average in the exam, and by up to 1.5. The mean of a cell on one kind of loss moves by at most 0.02 there, and in all 33 cases the interval includes zero.
+- **So PLCMOS depends on where exactly a clip begins.** A difference between two cells moved by up to 0.03 with the low-delay coder, and by up to 0.06 with the speech coder. The intervals over speakers do not show that. A difference that is closer to its limit than this says little.
+
+**No outcome changes.** Nothing was judged again. This is how far each published number was from its limit, and how much the same number moves when the phase is taken off:
+
+| | Closest to its limit | Published | Limit | Moves by |
+|---|---|---|---|---|
+| Second exam, rule 1 | Mean against M72 on N4 | +0.245 | 0.15 | -0.004 |
+| Rule 5 | Low end of ViSQOL on N3-5 | -0.041 | -0.10 | 0.000 |
+| Rule 5 | Low end of PLCMOS on N3-5 | -0.026 | -0.10 | +0.001 |
+| Rule 6 | Low end on N1 | -0.002 | -0.10 | 0.000 |
+| Rule 8 | Mean against A72 on N3-5 | +0.296 | 0.10 | 0.000 |
+| Rule 12 | Mean against A72 on N3-4 | +0.226 | 0 | +0.002 |
+| Rule 14 | Low end against A72 on N7 | +0.207 | -0.05 | +0.018 |
+| First trial, E43, rule 1 | Mean against M72 on N4 | +0.271 | 0.15 | +0.006 |
+| E43, rule 8: not on at 2% loss | Mean against A72 on N3-2 | +0.056 | 0.10 | +0.021 |
+| Concealment, rule 2 | Low end of PLCMOS on N1 | -0.018 | -0.10 | -0.001 |
+| DRED, rule 1: no gain on N4 | Low end of D90 against A72 | -0.021 | 0 | -0.006 |
+
+**Three single numbers would be on the other side of their limit, all in cells that also failed for something else:**
+
+- **B72, the speech coder with FEC.** Its PLCMOS goes up by 0.04 on every trace but N6, and we do not know why. The low end on N1 goes from -0.135 to -0.073, so it would pass rule 6. It still fails rule 3, which is about delay: 4.0 ms longer than A72 on N1 and N2, with 1 ms allowed.
+- **G43, the guard.** Its mean against M72 on N4 goes from +0.149 to about +0.153 and would pass 0.15, and on N6 from +0.156 to about +0.127 and would not. On N5 it fails both ways. The guard also failed rules 1 and 4 of its own, and those have no scores.
+
+**Not made again:** E72, M34, MB72, E43 against M43 and A43, ViSQOL in the trials, and the comparison of `run.sh` with the speech that it had. With the speech of the trial the difference between `brmble` and `mumble-tuned` moves by -0.01 to +0.03. The lowest end of an interval is then -0.094, on N1, and was -0.079. That comparison is exploratory and no gate.
+
 ## The trial with lost packets
 
 Which way to send helps most when packets are lost. The result is in the [README of `brmble-testkit`](../README.md#sending-more-when-packets-are-lost).
@@ -247,7 +282,7 @@ Copies pass the trial above but make every talker send more, so they do harm on 
 
 | | Outcome |
 |---|---|
-| **E34:** copies inside 72 kb/s, so 33.6 kb/s twice | **No.** It passed rules 1 to 6, 8 and 9 and failed rule 11. X34, with the repaired concealment and a switch, later passed [a second exam](#outcome-of-the-second-exam) with new speech and losses. Copies stay off |
+| **E34:** copies inside 72 kb/s, so 33.6 kb/s twice | **No.** It passed rules 1 to 6, 8 and 9 and failed rule 11. X34, with the repaired concealment and a switch, later passed [a second exam](#outcome-of-the-second-exam) with new speech and losses, but [not the comparison above 8 kHz](#outcome-above-8-khz). Copies stay off |
 | **DRED** in 72 and in 90 kb/s (D72, D90) | **No.** Both failed rule 1: no gain on N4 against what we send now, and a small one on N5. Stopped there |
 
 All of it was measured in the simulator with commit `02ba31e11009478dfde4a0604f2e56a8cefd7548` of libopus, from after 1.6.1 and not released. The controls were made again with it. On N6 A72 went from 2.68 to 2.61 and E43 from 3.15 to 3.07; the others moved by at most 0.05. Speech, seeds, traces and calls are those of the first trial. Our side still had deep concealment. So these numbers are not those of the program today, which has libopus 1.6.1 and plain concealment.
@@ -470,7 +505,7 @@ E34 failed on rule 11, and that stays a no. The concealment is [repaired](#conce
     | Off after three | 98%, 0.2 | 92%, 0.9 | 99%, 0.1 | 100%, 0.0 | 98%, 0.1 | 51%, 0.4 | 1%, 0.0 |
 
 4. **What one report would have given:** about +0.19 against M72 on N4, which is the +0.27 of E34 times 70%, so close to the limit of 0.15 [inferred]. That +0.27 had deep concealment. Without it A72 lost 0.06 there, so X34 may be some 0.05 lower as well [inferred].
-5. **The price of three:** when a network gets better, copies stay on some 10 s longer, and at a steady 3% they are on for half of the time. They take no more bits, but above 8 kHz 33.6 kb/s has the right loudness and not the right detail. **What that costs a listener is not known:** PLCMOS and our ViSQOL do not hear it. In what PLCMOS does hear it was a gain against A72: +0.04 [0.02, 0.07] at 2% loss and +0.27 [0.25, 0.30] at 5%, with copies always on [measured, libopus 02ba31e and deep concealment]. 3% was not measured.
+5. **The price of three:** when a network gets better, copies stay on some 10 s longer, and at a steady 3% they are on for half of the time. They take no more bits, but above 8 kHz 33.6 kb/s has the right loudness and not the right detail. **What that costs a listener is not known:** PLCMOS and our ViSQOL do not hear it. Later the sound up there was [measured, and it did not pass](#outcome-above-8-khz). In what PLCMOS does hear it was a gain against A72: +0.04 [0.02, 0.07] at 2% loss and +0.27 [0.25, 0.30] at 5%, with copies always on [measured, libopus 02ba31e and deep concealment]. 3% was not measured.
 6. **After this X34 is frozen.** Any other switch means another exam with other losses.
 7. **The scripts were tried first,** to see that they work: one minute of old speech, seeds 301 to 305, and N4 in the place of N5, N6 and N7. The verdict of that was printed and seen, with all counts of rule 11. It is far too little to say anything, and X34 was not changed after it.
 8. **What each draw has to show alone was changed after that try,** before any score of the exam:
@@ -593,9 +628,16 @@ python exam.py results
 
 **X34 passed: every rule holds.** On losses and sentences that no trial had heard, it gives speech that PLCMOS likes better than that of tuned Mumble and of what the program sends now, and it is not too loud after a loss.
 
-**What this does not say:** it was measured in the simulator only, with the same ten speakers as before. Copies cost 20 ms of delay while they are on. Somebody who listens with Mumble has a small real loss at 5% of random loss. Real lines, the sound above 8 kHz and a real Mumble client were not tested. **So copies stay off.**
+**What this does not say:** it was measured in the simulator only, with the same ten speakers as before. Copies cost 20 ms of delay while they are on. Somebody who listens with Mumble has a small real loss at 5% of random loss. Real lines, the sound above 8 kHz and a real Mumble client were not tested. The sound above 8 kHz was measured after the exam, and that was [not passed](#outcome-above-8-khz). **So copies stay off.**
 
 The exam ran once, on 2026-12-28 with commit 6fce28d, on eight machines of GitHub (run 52291693143). No job had to run again. The losses had the hashes that were published before, and the check of the simulator was at most 1.02 points off. `python exam.py results` prints the verdict with its numbers; the table of missing speech comes from the same files. All of it is measured.
+
+**The exam compared X34 from machines of AMD with A72 from machines of Intel,** and M72 from both. Nobody knew that then, and it came out with check 7 of [above 8 kHz](#above-8-khz). The encoder of libopus uses two approximations that the makes round in different ways, so the same program makes slightly different packets. [`exam-makes.json`](results/exam-makes.json) says which file is from which make.
+
+- **It is small in what rule 11 counts.** With A72 and M72 made on AMD as well, no count of a loss moves by more than 2 loud frames or moments, or by more than 4 silent frames. The largest are 94 to 92 frames above 12 dB and 9,691 to 9,687 silent ones, both of A72 on N6. [measured: runs 52422447479 and 52425259656]
+- **Single frames can differ a lot.** On AMD 0.8% of all frames that were sent are more than 0.1 dB off and 0.06% more than 1 dB. A few concealed ones are silent on one make and not on the other. [measured, same runs]
+- **Rule 11 would have the same outcome** [inferred from those counts, the rule was not computed again].
+- **The scores of PLCMOS hardly depend on it.** With all four cells made on one computer of AMD, no number that a rule about scores uses moves by more than 0.005. The low end of X34 minus A72 on N7 goes from 0.207 to 0.212. No mean of A72 on a kind of loss moves by more than 0.003, one of M72 by at most 0.001, and those of X34 and MX34 stay the same. A single clip of A72 moves by up to 0.24, in PLCMOS or ViSQOL. [measured after the exam, on 2026-12-29. The exam was not judged again]
 
 **It helps** (rule 1, PLCMOS of X34 minus that of the other):
 
@@ -647,35 +689,113 @@ Against M72 all these intervals are below 0, and c, e and f hold everywhere. The
 - **Only in the simulator.** The losses are fixed, so they do not react to what is sent. Mumble is our own libopus with Mumble's rules for playing, on our packets.
 - **Behind the clips** X34 has slightly more frames that are over 6 dB too loud than A72: 35 against 29 on N3-5, and 37 against 33 on N4, in all calls together. None is over 18 dB.
 - **With the delays of N2,** the losses of N4 give X34 +0.139 [0.096, 0.188] against M72 and +0.164 [0.137, 0.197] against A72.
-- **PLCMOS and ViSQOL do not hear** what 33.6 kb/s costs above 8 kHz. Only the loudness there was measured, and it is right to 0.1 dB.
+- **PLCMOS and ViSQOL do not hear** what 33.6 kb/s costs above 8 kHz. Only the loudness there was measured in the exam, and it is right to 0.1 dB. More was measured [later](#outcome-above-8-khz), and that did not pass.
 
 ## Above 8 kHz
 
-The exam could not say whether somebody hears the difference above 8 kHz while copies are on, and copies stay off until that is known. **What is compared for that, and by which rule, is in [`above-8-khz.md`](above-8-khz.md).** All versions are from before any real number:
+**[Not passed](#outcome-above-8-khz), so copies stay off.** The exam could not say what copies do to the sound above 8 kHz, and this comparison was made for that. Whether somebody hears the difference is still not known. **What is compared, and by which rule, is in [`above-8-khz.md`](above-8-khz.md).** All versions are from before any L, S or T of X34 or MX34:
 
 ```text
-SHA-256 894ebf8badbba3983665644e64952b34f33f35b0eb5a933a28595e6822979ae0  the rule, since 2026-12-28
+SHA-256 db0567341100b9dfd95c228ae640a880ce480d8e2ef7da314ac316514e5a346b  the rule, with check 7 for each make of processor
+SHA-256 894ebf8badbba3983665644e64952b34f33f35b0eb5a933a28595e6822979ae0  the rule from 2026-12-28 on, commit 6607457
 SHA-256 37be8dba5aa1ec8e06e2a95213d7a69c5b39fe23690be52577be00b1df67322f  the same rule, commit 7fdb50e
 SHA-256 24a577fe1dacb5562a4ada8029ca868390e0ca4380139aa6a782dad336c819ed  the first version, commit 67c69e7
 ```
 
-The first version was written before there was any script. It could never give an answer, and the page says why, what changed and what that costs. The owner agreed to the change on 2026-12-28, before any real number. **Between the last two only two sentences differ, and nothing that decides.** The page said that speech is sent "above -45 dBFS", and now has the number that the program uses. And it says that a verdict only counts from the workflow. The hashes are of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
+The first version was written before there was any script. It could never give an answer, and the page says why, what changed and what that costs. The owner agreed to the change on 2026-12-28, before any real number. **Between 7fdb50e and 6607457 only two sentences differ, and nothing that decides.** The page said that speech is sent "above -45 dBFS", and now has the number that the program uses. And it says that a verdict only counts from the workflow.
 
-**The scripts came after the rule, and nothing of the exam's speech was measured with them yet.** `above.py` measures and decides, `above_checks.py` has the checks, `above_visqol.py` the second witness, and `above_run.py` runs all of it in two steps:
+**The newest version changes check 7, after that check was not good.** The page says why and what had been seen by then. The owner agreed to this version on 2026-12-29, before any L, S or T of X34 or MX34 had been seen.
+
+The hashes are of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
+
+**The scripts came after the first version, and had only heard made-up sound when the second was written.** `above.py` measures and decides, `above_checks.py` has the checks, `above_visqol.py` the second witness, and `above_run.py` runs all of it in two steps:
 
 ```sh
-python above_run.py HARNESS WORK checks
+python above_run.py HARNESS WORK speech    # once, for all steps
+python above_run.py HARNESS WORK seven     # on Intel, for check 7
+python above_run.py HARNESS WORK checks    # this and the next one on AMD
 python above_run.py HARNESS WORK verdict   # and the names of checks that were not good
 ```
 
 - **HARNESS and WORK** are as for `exam.sh`, and the traces are those of `exam_traces.py`. N3-3 is made from N3-5 here.
-- **The first step cannot give a number of X34 or MX34.** It asks for their sound on one trace only and looks at its place in time. The function that measures refuses both until the second step, and that one refuses without the first.
-- **The second step prints nothing before it has all numbers,** so a run that breaks down has shown none.
-- **On GitHub** the workflow `Above 8 kHz` does the two steps, only by hand and only on `main`. `verdict` wants the number of the run of `checks`, the hash that it printed, and the names of the checks that were not good. It has not run yet.
-- **A verdict only counts from that workflow;** one that was made by hand does not. It keeps the outcome as an artifact before it prints it, and it runs no second time. The outcome goes to `results/above-8-khz.json`, because artifacts are deleted after 90 days. With that file there both the workflow and the script refuse another one.
+- **`checks` cannot give a number of X34 or MX34.** It asks for their sound on one trace only and looks at its place in time. The function that measures refuses both until `verdict`, and that one refuses without `checks`.
+- **`verdict` prints nothing before it has all numbers,** so a run that breaks down has shown none.
+- **The speech is made once,** and every machine gets that file. Its hash is that of the samples.
+- **Check 7 compares what the exam wrote down of each file,** and not the file: what it counted, and a hash of which frames there are. The log only says good or not good. Which files were not the same is in `checks.json`.
+- **On GitHub** the workflow `Above 8 kHz` does the two steps, only by hand and only on `main`. `verdict` wants the number of the run of `checks`, the hash that it printed, and the names of the checks that were not good. For check 7 it first asks for a machine with a processor of Intel, and everything else runs on AMD.
+- **The checks ran twice and `verdict` once.** Run 52394362641, with the rule of commit 6607457: check 7 was not good and all others were, only 8-12 kHz is judged, and ViSQOL may speak. Run 52488669334, with the newest rule: all were good, and the rest was the same. The verdict came after that one, see [the outcome](#outcome-above-8-khz). [measured]
+- **A verdict only counts from that workflow;** one that was made by hand does not. It keeps the outcome as an artifact before it prints it, and it runs no second time. The outcome goes to `results/above-8-khz.json`, because artifacts are deleted after 90 days. That file is there now, so both the workflow and the script refuse another one.
 - **What is no number is no pass.** If a score, a difference or an end of an interval is not finite the outcome is undecided, unless an average is above its margin somewhere else.
 - **In the part with playout,** which has no say, frames are left out in which one of the two skipped or repeated something, and the report says how many. Many of those are where packets were lost, so both look better there than they sounded.
-- **`test_above.py`** tries this on sound that `made_up.py` makes. However X34 sounds there, the first step prints and writes the same.
+- **`test_above.py`** tries this on sound that `made_up.py` makes. However X34 sounds there, `checks` prints and writes the same.
+
+### Outcome above 8 kHz
+
+**Not passed: 7 of 36 averages are above their margin.** So the leaner copies, twice 33.6 kb/s in the place of 72, stay off. This is not run again and no margin moves.
+
+It ran once, on 2026-12-29 with commit 75ea721 (run 52509717691, attempt 1), after the checks of run 52488669334. All checks were good. The outcome is in [`results/above-8-khz.json`](results/above-8-khz.json), byte for byte as the workflow wrote it. That file has the 36 comparisons, and the sums behind them for X34 and MX34 but not for M72. What stands below about ViSQOL, the bands that were not judged and speech without losses comes from the text report of the same run. All numbers of this section are measured, in the simulator, where it does not say otherwise.
+
+**What the three measures mean.** Each says how far the sound is from the original, so less is better:
+
+- **L:** how far the loudness of the whole band is off, over blocks of 40 frames.
+- **S:** the same for four pieces of the band apart. It says whether the loudness is spread over the band as in the original. That is called detail below.
+- **T:** the share of single frames of 10 ms whose loudness is more than 6 dB off. That happens mostly where a packet was lost.
+
+**S from 8 to 12 kHz, minus tuned Mumble (M72), in dB.** The margin is 0.5, for the average and for the upper end of the interval:
+
+| Loss | X34, who listens with Brmble | | MX34, who listens with Mumble | |
+|---|---|---|---|---|
+| N3-3 | +0.482 [+0.369, +0.581] | upper end above | +0.539 [+0.442, +0.630] | **average above** |
+| N3-4 | +0.594 [+0.413, +0.755] | **average above** | +0.714 [+0.567, +0.860] | **average above** |
+| N3-5 | +0.495 [+0.316, +0.652] | upper end above | +0.655 [+0.519, +0.790] | **average above** |
+| N4 | +0.552 [+0.400, +0.688] | **average above** | +0.694 [+0.550, +0.829] | **average above** |
+| N5 | -0.029 [-0.259, +0.189] | holds | +0.512 [+0.398, +0.638] | **average above** |
+| N6 | -1.023 [-1.340, -0.738] | holds | +0.281 [+0.193, +0.386] | holds |
+
+- **All seven are S:** two of X34 and five of MX34. Two more of X34 do not hold either, because the upper end is above the margin. The other 27 hold.
+- **L and T hold everywhere,** for both listeners and on all six losses.
+
+**L and T from 8 to 12 kHz, minus tuned Mumble.** The margins are 0.5 dB and 1 percentage point:
+
+| Loss | L of X34, dB | L of MX34, dB | T of X34, points | T of MX34, points |
+|---|---|---|---|---|
+| N3-3 | -0.152 [-0.186, -0.117] | +0.039 [+0.026, +0.050] | -1.322 [-1.507, -1.106] | +0.098 [+0.024, +0.166] |
+| N3-4 | -0.340 [-0.405, -0.277] | +0.047 [+0.029, +0.063] | -2.732 [-3.147, -2.308] | +0.124 [+0.029, +0.220] |
+| N3-5 | -0.446 [-0.524, -0.379] | +0.043 [+0.022, +0.062] | -3.491 [-3.995, -3.035] | +0.156 [+0.047, +0.256] |
+| N4 | -0.145 [-0.168, -0.125] | +0.076 [+0.059, +0.091] | -1.385 [-1.481, -1.287] | +0.102 [+0.002, +0.229] |
+| N5 | -0.787 [-0.983, -0.647] | +0.037 [+0.014, +0.056] | -5.892 [-7.127, -5.011] | +0.161 [+0.007, +0.325] |
+| N6 | -1.535 [-1.761, -1.324] | +0.033 [+0.010, +0.057] | -10.781 [-12.316, -9.506] | +0.197 [-0.024, +0.376] |
+
+- **X34 is better than tuned Mumble in L and T on all six losses,** and on N6 in S too, each time with the whole interval. On N5 no difference in S was found.
+- **MX34 is better in nothing.** It is worse in L and S on all six losses and in T on five. In L and T that is far within the margin.
+- **Why, probably:** fewer bits cost detail all the time, and a copy only helps where a packet was lost. With few losses the first weighs more, and with many the second. Who listens with Mumble has the cost and does not use the copies. [inferred] Without any loss, which was measured too but had no say, S from 8 to 12 kHz is 1.156 dB at 33.6 kb/s and 0.123 at 72.
+
+**12 to 16 and 16 to 20 kHz were not judged,** so the outcome says nothing about them. Only six and none of the ten speakers have the 10 s of sound that a band needs, and eight have to [measured, run 52488669334]. Without a say: the average of S was more than 0.5 dB above that of M72 there too, in both bands, on N3-3, N3-4, N3-5 and N4 for both listeners.
+
+**The second witness does not speak against the outcome.** It could only take a pass away, so it decided nothing. ViSQOL for 48 kHz, which hears the whole sound, minus M72:
+
+| | N3-3 | N3-4 | N3-5 | N4 | N5 | N6 |
+|---|---|---|---|---|---|---|
+| X34 | -0.092 [-0.105, -0.077] | -0.111 [-0.131, -0.089] | -0.092 [-0.113, -0.069] | -0.141 [-0.163, -0.119] | -0.033 [-0.055, -0.006] | +0.053 [+0.028, +0.076] |
+| MX34 | -0.126 [-0.141, -0.109] | -0.182 [-0.203, -0.160] | -0.182 [-0.204, -0.160] | -0.177 [-0.199, -0.154] | -0.153 [-0.174, -0.132] | -0.134 [-0.151, -0.114] |
+
+More than 0.10 below with the whole interval would have made a pass undecided. That is so for X34 on N4 and for MX34 on all six.
+
+**What this says:** with these copies the detail from 8 to 12 kHz is further from the original than with tuned Mumble, by more than the margin that was set before. That holds for some losses with Brmble and for most with Mumble.
+
+**What it does not say:**
+
+- **Whether somebody hears it.** No people listened, and that is still not known. The margin is a judgement about what is known of hearing.
+- **How it is on real lines or in a real Mumble client.** This is the simulator, with ten speakers and without playout.
+- **Anything about other copies.** Only X34 and MX34 were compared with tuned Mumble, so only this way to send copies was judged.
+
+**For the owner: what these copies bring and what they cost.** The rule asks for this after a no. What they bring, and the delay, is from [the second exam](#outcome-of-the-second-exam):
+
+- **They bring better speech where much is lost.** PLCMOS is 0.245, 0.477 and 0.521 above tuned Mumble on N4, N5 and N6, and 0.162, 0.417 and 0.501 above what the program sends now. [measured]
+- **They bring back lost speech.** On N4, N5 and N6 4.6, 3.1 and 16.3% is missing. With tuned Mumble that is 8.0, 10.6 and 29.0%, and with what the program sends now 6.4, 9.3 and 27.3%. [measured]
+- **They cost 20 ms of delay** against what the program sends now, while they are on. Against tuned Mumble that is 10.6, 6.6 and 7.2 ms more on N4, N5 and N6. [computed from the measured medians]
+- **They cost detail from 8 to 12 kHz.** At 3 to 5% of loss and on N4, S is 0.48 to 0.59 dB further off than with tuned Mumble. On N5 no difference was found, and on N6 it is 1.0 dB better. [measured]
+- **Who listens with Mumble only pays.** S is 0.28 to 0.71 dB further off, and Mumble does not use the copies. At 5% of loss the ViSQOL for 16 kHz is 0.033 lower, and PLCMOS shows no difference. [measured]
 
 ## The switch in the client
 

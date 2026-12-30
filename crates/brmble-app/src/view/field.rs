@@ -11,8 +11,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, ShapedLine,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, fill,
-    point, prelude::*, px, relative, rgb, size,
+    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
+    fill, point, prelude::*, px, relative, rgb, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -20,7 +20,7 @@ use super::look::{BACKGROUND, COBALT, COBALT_SOFT, FOCUS, INK, INK_SOFT};
 use super::part::part;
 
 /// In bytes. Names of servers and of people are shorter.
-const LONGEST: usize = 256;
+const SHORT: usize = 256;
 
 const CONTEXT: &str = "Field";
 
@@ -69,9 +69,14 @@ pub fn keys() -> [KeyBinding; 14] {
 
 pub struct Field {
     id: &'static str,
-    name: &'static str,
+    /// While a field for sentences is empty, it also shows this.
+    name: SharedString,
     /// Shows dots, and gives its text neither to the clipboard nor to a screen reader.
     secret: bool,
+    /// In bytes.
+    longest: usize,
+    /// The end of a line becomes a space, so that words of a text stay apart.
+    is_prose: bool,
     focus: FocusHandle,
     content: String,
     /// Bytes of `content`, always between two characters.
@@ -90,8 +95,10 @@ impl Field {
     pub fn new(id: &'static str, name: &'static str, secret: bool, cx: &mut Context<Self>) -> Self {
         Self {
             id,
-            name,
+            name: name.into(),
             secret,
+            longest: SHORT,
+            is_prose: false,
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             content: String::new(),
             selected: 0..0,
@@ -100,6 +107,19 @@ impl Field {
             drawn: None,
             scrolled: px(0.),
             selecting: false,
+        }
+    }
+
+    /// For whole sentences.
+    pub fn prose(mut self, longest: usize) -> Self {
+        (self.longest, self.is_prose) = (longest, true);
+        self
+    }
+
+    pub fn rename(&mut self, name: String, cx: &mut Context<Self>) {
+        if *self.name != *name {
+            self.name = name.into();
+            cx.notify();
         }
     }
 
@@ -122,9 +142,14 @@ impl Field {
 
     /// Replaces a part, as far as the length allows, and returns the new part.
     fn put(&mut self, range: Range<usize>, text: &str) -> Range<usize> {
-        let mut room = LONGEST - (self.content.len() - range.len()).min(LONGEST);
+        let mut room = self.longest - (self.content.len() - range.len()).min(self.longest);
         let mut new = String::new();
-        for letter in text.chars().filter(|letter| !letter.is_control()) {
+        let text = text.replace("\r\n", "\n");
+        let letters = text.chars().map(|letter| match letter {
+            '\n' | '\t' if self.is_prose => ' ',
+            letter => letter,
+        });
+        for letter in letters.filter(|letter| !letter.is_control()) {
             let Some(left) = room.checked_sub(letter.len_utf8()) else {
                 break;
             };
@@ -494,7 +519,9 @@ impl Render for Field {
         } else {
             Role::TextInput
         };
-        part(self.id, role, self.name)
+        let hint = (self.is_prose && self.content.is_empty()).then(|| self.name.clone());
+        part(self.id, role, self.name.clone())
+            .relative()
             .when(!self.secret, |field| field.aria_value(self.content.clone()))
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -530,6 +557,16 @@ impl Render for Field {
             .line_height(px(24.))
             // In a field the cursor alone is easy to miss, so this also shows after a click.
             .focus(|style| style.border_2().border_color(rgb(FOCUS)))
+            .children(hint.map(|hint| {
+                // Beside the cursor. It takes no place from the text.
+                div()
+                    .absolute()
+                    .left(px(16.))
+                    .right(px(12.))
+                    .truncate()
+                    .text_color(rgb(INK_SOFT))
+                    .child(hint)
+            }))
             .child(Text { field: cx.entity() })
     }
 }

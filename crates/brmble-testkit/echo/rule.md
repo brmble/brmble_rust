@@ -15,11 +15,22 @@ By then rows 1 to 9 of all three versions of Mumble had been measured on the roo
 
 On the same day some places were said more exactly, after somebody else had read the script: what happens when a number is missing, what the check of the parts holds against each other, what the last 0.1 s still counts for, where the fault of row 8 is planted, and what comes later. That changed no row and no margin.
 
+**Changed a second time on 2026-12-29: pieces that are louder than a microphone can record are turned down.** The owner agreed to that. Until then one echo went up to 1.18 times full scale. Mumble's chain cuts that off where it comes in and another canceller may do it where it goes out, so they did not get the same sound. How it is done is under *The material*. It was written before Mumble was measured again with it, and before the canceller that is now held against Mumble had made any sound. The numbers of an earlier one, AEC3, were known by then: it is no candidate any more. No row, no margin and no room changed.
+
+**Changed a third time on 2026-12-29: the planted fault of row 1.** The owner agreed to that. No row, no limit, no margin and no room changed.
+
+- **Until then** it was "learns four times slower". **Now** it is "the filter learns nothing in those 2 s".
+- **Why:** ours passes row 1 with the old fault too. At 20 ms it leaves -8.51 dB with a bad end of -7.27, where -6 is asked, and without the fault -9.45 with a bad end of -7.92. The suppressor makes up for what the filter does not learn. A fault that passes does not show that the row can fail.
+- **This was seen on the rooms for choosing**, after ours had passed every row there. The rooms for the verdict were closed. The new fault had not been run when this was written.
+- **What it means for row 1:** the row shows whether enough echo is gone, and not how well the filter learns. The old fault is still measured and its number is shown, but it decides nothing.
+
+*Learns nothing* is this: from the start of the piece until 3 s, no block changes the filter, so it stays as empty as it began. Row 1 looks at 1 to 3 s, and before 1 s the far end is silent. The block of 10 ms that begins at 3 s is the first that counts, and from there on the filter learns as always. The search for the delay, the suppressor and all settings are as always the whole time. But the suppressor waits until the filter confirms the echo, so an empty filter keeps it waiting too [read].
+
 The owner agreed to the table on 2026-12-28. **A number in it changes only by the owner.** The rest of this file says how each number is made.
 
 ## The question
 
-A user with loudspeakers sends everybody their own voice back. Official Mumble has echo cancellation for that, on by default. Is the canceller of WebRTC (AEC3, in Rust: `sonora-aec3`) at least as good as Mumble's, and does it leave a voice alone when there is no echo? If not, it does not go into the engine.
+A user with loudspeakers sends everybody their own voice back. Official Mumble has echo cancellation for that, on by default. Is our canceller (`crates/brmble-echo`: the filter of Speex, our own search for the delay and a light suppressor; before 2026-12-29 this asked it of AEC3 of WebRTC) at least as good as Mumble's, and does it leave a voice alone when there is no echo? If not, it does not go into the engine.
 
 This is a stop rule and no pass for milestone 6. For that the rows of section 7.5 in `docs/research/03` count, with the real clients.
 
@@ -27,7 +38,7 @@ This is a stop rule and no pass for milestone 6. For that the rows of section 7.
 
 | # | What is measured | It fails if | Where the margin comes from | The planted fault that has to fail it |
 |---|---|---|---|---|
-| 1 | Echo left in the first 2 s, only the far end talks | more than 3 dB louder than with Mumble | Mumble; 3 dB is **our judgement** of an audible step | learns four times slower |
+| 1 | Echo left in the first 2 s, only the far end talks | more than 3 dB louder than with Mumble | Mumble; 3 dB is **our judgement** of an audible step | the filter learns nothing in those 2 s |
 | 2 | Echo left after 5 s | more than 1 dB louder than with Mumble | Mumble; 1 dB as "noise in pauses" in section 7.5 | the filter is fixed, and then the reference comes 10 ms late |
 | 3 | Both talk, near voice 10 dB louder than the echo: how much weaker the near voice gets above 150 Hz | more than 1 dB worse than with Mumble, or more than 3 dB | Mumble; 3 dB is **our judgement** | suppressor twice as strong, in dB |
 | 4 | The same, equally loud | more than 1 dB worse than with Mumble | Mumble | the same |
@@ -85,6 +96,8 @@ The automatic gain is left out of all numbers, because it makes echo and voice l
 | Echo in rows 3, 4 and 5 | -40, -30 and -20 dBFS |
 | Noise of the microphone, steady, -3 dB per octave from 100 Hz on | -70 dBFS, mean |
 
+**Nothing is louder than a microphone can record.** If the largest sample at the microphone, of voice, noise and echo together, is above 0.98 of full scale, then all three are made softer by the same factor, so that it is 0.98. The reference stays as it is. That is done for each piece by itself, after its levels are set and before anybody hears it, by the same formula for every row, room and delay and for every canceller. So the levels of the table do not hold for such a piece, but voice, noise and echo still are as far from each other as the table says. The run for ViSQOL without noise keeps the factor of the run with noise.
+
 **The path from the reference to the microphone.** `tanh(0.7 x) / 0.7`, a little of what a small loudspeaker does; a high-pass of second order at 150 Hz; the room; and a delay to the first sound of 20, 80 or 200 ms. Then the level is set.
 
 **The rooms** are made with the image method of Allen and Berkley at 48 kHz. Each image is a windowed sinc of 32 samples to each side. For each time that sound touched a wall it goes through `y = 0.88 x + 0.12 y'`, because walls take more of the treble. The answer of the room is cut off at its reverberation time and moved so that the direct sound comes at the delay.
@@ -127,7 +140,7 @@ What comes out is near voice and echo in one. But a canceller does two things on
 - **the near part:** the near voice with the noise of the microphone, through those gains;
 - **the echo part:** the echo less the estimate, through the same gains.
 
-For Speex a file of ours includes the unchanged source and adds this. For AEC3 our copy does it.
+For Speex a file of ours includes the unchanged source and adds this. For ours the crate does it.
 
 **The check:** the near part and the echo part, added up, have to be what came out, with an error at least 60 dB below the microphone or below -90 dBFS, whichever is louder, in every run. The second is there because Mumble's chain counts in 16 bits, whose steps alone are at about -101 dBFS. If not, the run gives no number, and the row is open. This holds for the run for ViSQOL as well. Mumble's automatic gain is left out of what came out; that the gains are the right ones is then checked with it. The first plan ran each piece twice with the near voice turned around. That is not exact, because the second run decides otherwise.
 
@@ -159,7 +172,14 @@ The last 0.1 s of a piece is in no number, because the delay of a canceller eats
 - a room that changes at 11 s to the next room of the same list;
 - delay and cost of both.
 
-Only the first two are there now. Two clocks, one of eight channels, the room that changes, and delay and cost come together with our own canceller, and so does the program that opens the rooms for the verdict. That one runs once and leaves a trace in the repository.
+How the last four are made was written down before a number of our canceller. They are on the rooms for choosing, with the first sound after 80 ms, and ours is held against the version of Mumble that decides:
+
+- **Two clocks:** the reference that the canceller gets runs faster by so many millionths, by the same windowed sinc of 32 samples to each side. So the echo comes later and later, by 6 ms at the end with 300 ppm. Rows 1, 2, 4 and 6 are measured, with voice and echo equally loud. Real devices also give their blocks at other moments. That is not in it.
+- **One of eight channels:** both get the mean of the eight, so the reference is 18 dB softer. The same rows.
+- **The room that changes:** the far voice alone, and at 11 s the echo comes from the next room, each at -30 dBFS. After the sixth room comes the first. The number is that of row 7: the time until the echo is within 3 dB of before.
+- **Delay and cost:** what each adds to the way of the microphone, and the time that 10 ms of sound take, on one processor that does nothing else.
+
+The rooms for the verdict are only named in `examples/echo_verdict.rs`. It writes `echo/verdict.md` with the commit and the settings before it makes its first sound, and does nothing if that file is there.
 
 ## What this cannot show
 

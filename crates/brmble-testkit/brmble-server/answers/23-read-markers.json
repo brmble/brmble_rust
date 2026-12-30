@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/_matrix/client/v3/rooms/%21Hz90oR8GVBbKqolh80%3Aprobe.test/read_markers",
+    "body": {
+      "m.fully_read": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {}
+}

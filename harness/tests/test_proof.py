@@ -14,6 +14,7 @@ from brmble_harness import (
     corpus,
     detect,
     faults,
+    material,
     metrics,
     proof,
     report,
@@ -96,7 +97,19 @@ def result(status="pass"):
     return {"status": status, "gates": gates, "faults": rows, "scored": mixed}
 
 
+FIRST = closed.NEXT[0]
 REHEARSED = {"attempt": 1, "result": "pass", "made_up": True, "log": []}
+
+
+def rates(allowed):
+    kinds = {"mismatch": {"allowed_in_one_hour": allowed}}
+    return {"codecs": {codec: {"kinds": kinds} for codec in trials.OFFLINE}}
+
+
+def checked(**other):
+    """An outcome of the check of the collection."""
+    good = {"result": "pass", "instrument": closed.instrument(), "limits_sha256": "of the check"}
+    return good | {"recordings_sha256": "1"} | other
 
 
 @pytest.fixture
@@ -104,7 +117,7 @@ def ready(tmp_path, monkeypatch):
     """A repository in which everything is frozen, and a rig and a self-test that only note that they ran."""
     lim = json.loads(config.PATH.read_text())
     lim.pop("not_final", None)
-    lim["false_alarms"] = {"detectors_sha256": calibrate.detectors_sha256(lim["detectors"]), "codecs": {}}
+    lim["false_alarms"] = rates(6) | {"detectors_sha256": calibrate.detectors_sha256(lim["detectors"])}
     monkeypatch.setattr(config, "PATH", tmp_path / "limits.json")
     config.PATH.write_text(json.dumps(lim))
     monkeypatch.setenv("BRMBLE_HARNESS_DATA", str(tmp_path / "data"))
@@ -113,7 +126,14 @@ def ready(tmp_path, monkeypatch):
         proof.path(split).write_text(json.dumps(
             {"plan": proof.plan(split), "side_by_side": 8, "workers": 8, "speech_sha256": proof.speech_sha256(split),
              "limits_sha256": proof.limits_sha256(), "attempts": []}))  # fmt: skip
-    change(proof.path("rehearsal"), attempts=[REHEARSED | {"instrument": closed.instrument()}])
+    before = {"attempt": 1, "result": "not passed", "made_up": True, "log": [], "instrument": "of the second rehearsal"}
+    change(proof.path("rehearsal"), attempts=[before])
+    for split in closed.NEXT:
+        change(proof.path(split), repaired="the detector for swapped packets", reviewed="by somebody else")
+    change(proof.path(FIRST), attempts=[REHEARSED | {"instrument": closed.instrument()}])
+    for split in closed.NEXT:
+        change(proof.path(split), collection_limits_sha256="of the check")
+    proof.path(closed.CHECK).write_text(json.dumps({"owner_decision": None, "attempts": [checked()]}))
     steps = []
 
     def step(name, value):
@@ -146,7 +166,8 @@ def ready(tmp_path, monkeypatch):
 
 @pytest.fixture
 def unrehearsed(ready):
-    change(proof.path("rehearsal"), attempts=[])
+    for split in ("rehearsal", FIRST):
+        change(proof.path(split), attempts=[])
     return ready
 
 
@@ -408,7 +429,7 @@ def test_the_real_self_test_of_the_whole_plan_ends_with_a_verdict(ready, monkeyp
 
 @pytest.mark.parametrize(("misses", "want"), [(0, "pass"), (1, "pass"), (80, "fail")])
 def test_the_real_self_test_of_the_whole_rehearsal_ends_with_a_verdict(unrehearsed, monkeypatch, misses, want):
-    unrehearsed[1](session=recorded("rehearsal"))
+    unrehearsed[1](session=recorded(FIRST))
     jobs, missed = {}, {("faults in recordings", n) for n in range(misses)}
     monkeypatch.setattr(report, "selftest_md", REAL_REPORT)
     monkeypatch.setattr(selftest, "run", REAL_RUN)
@@ -417,11 +438,11 @@ def test_the_real_self_test_of_the_whole_rehearsal_ends_with_a_verdict(unrehears
     rates = {c: {"kinds": {k: {"upper_95_per_hour": 0.3} for k in calibrate.KINDS}} for c in trials.OFFLINE}
     monkeypatch.setattr(selftest, "limits", lambda: {"false_alarms": {"codecs": rates}})
     assert cli.main(["rehearsal"]) == {"pass": cli.PASS, "fail": cli.FAILED}[want]
-    # Ten speakers with 12 pieces, and 6 mixes of each behind a codec. In the rig 6 recordings of 2 pieces.
-    assert jobs == {"offline faults": 10 * 12 * 3 * 4, "talkers": 10 * 6 * 3, "perceptual scores": 10 * 3,
-                    "faults in recordings": 10 * 6 * 2 * 2 * 4, "talkers in recordings": 10 * 6 * 2,
-                    "perceptual scores of recordings": 10 * 6 * 2}  # fmt: skip
-    text = (proof.recorded_in("rehearsal") / "1" / "report.md").read_text()
+    # 30 speakers with 4 pieces, and 2 mixes of each behind a codec. In the rig 2 recordings of 2 pieces.
+    assert jobs == {"offline faults": 30 * 4 * 3 * 4, "talkers": 30 * 2 * 3, "perceptual scores": 30 * 3,
+                    "faults in recordings": 30 * 2 * 2 * 2 * 4, "talkers in recordings": 30 * 2 * 2,
+                    "perceptual scores of recordings": 30 * 2 * 2}  # fmt: skip
+    text = (proof.recorded_in(FIRST) / "1" / "report.md").read_text()
     assert f"**As a rehearsal of the proof: {want}.**" in text and not (proof.OUT / "1").exists()
 
 
@@ -553,7 +574,7 @@ def test_only_a_whole_rehearsal_is_judged(ready, tmp_path, monkeypatch, capsys, 
 
 def rehearsal_result(missed=(), failed=(), skipped=0):
     """What the self-test gives for ten speakers: enough is found, and too few speakers to prove it."""
-    planned = proof.trials_planned("rehearsal")
+    planned = proof.trials_planned(FIRST)
     rows, gates = [], []
     for p, (pieces, mixes, _) in planned.items():
         for f, n in (dict.fromkeys(faults.FAULTS, pieces) | dict.fromkeys(trials.TALKERS, mixes)).items():
@@ -592,43 +613,174 @@ TUNED, OURS = selftest.DECIDING
     ],
 )
 def test_what_a_rehearsal_says(unrehearsed, capsys, missed, failed, want):
-    unrehearsed[1](session=recorded("rehearsal"), test=rehearsal_result(missed.items(), failed))
+    unrehearsed[1](session=recorded(FIRST), test=rehearsal_result(missed.items(), failed))
     assert cli.main(["rehearsal"]) == {"pass": cli.PASS, "fail": cli.FAILED}.get(want, cli.NOTHING_PROVEN)
-    d = proof.declared("rehearsal")
+    d = proof.declared(FIRST)
     assert proof.verdict(d) == want and bool(d["attempts"][0]["why"]) == (want != "pass")
     assert f"{want}: " in capsys.readouterr().out and attempts() == []
     # It is judged once, and only then may somebody look at its cases. Those of the proof stay closed.
-    assert cli.main(["rehearsal"]) == cli.BROKEN and "cannot be given again" in capsys.readouterr().err
-    proof.allow("rehearsal", corpus.speakers("rehearsal"))
+    assert cli.main(["rehearsal"]) == cli.BROKEN
+    assert ("has passed" if want == "pass" else "with this very instrument") in capsys.readouterr().err
+    with pytest.raises(proof.ProofError, match="cannot be given again"):
+        proof.run(FIRST)
+    proof.allow(FIRST, corpus.speakers(FIRST))
     with pytest.raises(proof.ProofError, match="proof speakers"):
         proof.allow("proof")
 
 
-@pytest.mark.parametrize("command", [["trial", "gap_10ms", "codec-40k-10ms/s5/0", "--split", "rehearsal"]])
-def test_the_speakers_of_the_rehearsal_are_closed_until_then(unrehearsed, capsys, command):
-    assert cli.main(command) == cli.BROKEN
-    assert "rehearsal speakers are still unused" in capsys.readouterr().err
+@pytest.mark.parametrize("split", closed.REHEARSALS)
+def test_the_speakers_of_the_rehearsal_are_closed_until_then(unrehearsed, capsys, split):
+    key = f"codec-40k-10ms/{corpus.speakers(split)[0]}/0"
+    assert cli.main(["trial", "gap_10ms", key, "--split", split]) == cli.BROKEN
+    assert f"the {split} speakers are still unused" in capsys.readouterr().err
 
 
 def test_the_rehearsal_must_be_the_declared_one(unrehearsed, monkeypatch, capsys):
     for name, value in (("speech_sha256", "0"), ("limits_sha256", "0"), ("plan", proof.plan())):
-        before = proof.path("rehearsal").read_text()
-        change(proof.path("rehearsal"), **{name: value})
+        before = proof.path(FIRST).read_text()
+        change(proof.path(FIRST), **{name: value})
         assert cli.main(["rehearsal"]) == cli.BROKEN and unrehearsed[0] == []
         assert ("another plan" if name == "plan" else name) in capsys.readouterr().err
-        proof.path("rehearsal").write_text(before)
+        proof.path(FIRST).write_text(before)
     with pytest.raises(proof.ProofError, match="trials"):
-        unrehearsed[1](session=recorded("rehearsal"), test=rehearsal_result(skipped=0) | {"faults": []})
-        proof.run("rehearsal")
+        unrehearsed[1](session=recorded(FIRST), test=rehearsal_result(skipped=0) | {"faults": []})
+        proof.run(FIRST)
 
 
-def test_the_rehearsal_uses_all_speakers_that_are_left():
-    left = set(corpus.speakers("rehearsal"))
-    assert len(left) == 10 and not left & {
-        s for x in ("calibration", "evaluation", "proof") for s in corpus.speakers(x)
-    }
-    p = proof.trials_planned("rehearsal")
-    assert p[TUNED] == (120, 60, 60) and p[OURS] == (120, 60, 10)
+def test_every_rehearsal_has_its_own_speakers_and_120_pieces():
+    who = {s: set(corpus.speakers(s)) for s in ("calibration", "evaluation", "proof", *closed.REHEARSALS, "check")}
+    assert sum(map(len, who.values())) == len(set().union(*who.values()))
+    assert {s: len(who[s]) for s in closed.REHEARSALS} == {"rehearsal": 10} | dict.fromkeys(closed.NEXT, 30)
+    for s in closed.REHEARSALS:
+        p = proof.trials_planned(s)
+        assert p[TUNED] == (120, 60, 60) and p[OURS] == (120, 60, len(who[s]))
+        names = [e["name"] for case in selftest.cases(s) for g in material.speaker_piece(s, *case) for e in g]
+        assert len(names) == len(set(names))
+
+
+# --- at most three, by strict rules (docs/research/03, section 8.4, H) -----------------------------------
+
+
+def after(*results, **attempt):
+    """The new lists ended like this, the first one first, each with another instrument than the one of now."""
+    for split, r in zip(closed.NEXT, results, strict=False):
+        a = {"attempt": 1, "result": r, "made_up": True, "log": [], "instrument": f"of {split}"} | attempt
+        change(proof.path(split), attempts=[a])
+
+
+def test_the_lists_are_used_in_their_order(unrehearsed):
+    assert proof.next_rehearsal() == "rehearsal-3"
+    after("no verdict")  # the machine spoilt it: the same list again
+    assert proof.next_rehearsal() == "rehearsal-3"
+    after("fail")
+    assert proof.next_rehearsal() == "rehearsal-4"
+
+
+@pytest.mark.parametrize("result", ["fail", "not passed"])
+def test_a_list_only_opens_for_a_repaired_and_reviewed_instrument(unrehearsed, capsys, result):
+    after(result, instrument=closed.instrument())
+    assert cli.main(["rehearsal"]) == cli.BROKEN and "with this very instrument" in capsys.readouterr().err
+    after(result)
+    for what in ("repaired", "reviewed"):
+        before = proof.path("rehearsal-4").read_text()
+        change(proof.path("rehearsal-4"), **{what: " "})
+        assert cli.main(["rehearsal"]) == cli.BROKEN and f"what was {what}" in capsys.readouterr().err
+        proof.path("rehearsal-4").write_text(before)
+    assert unrehearsed[0] == [] and proof.next_rehearsal() == "rehearsal-4"
+
+
+def test_the_instrument_of_the_second_rehearsal_gets_no_other_try(ready):
+    change(proof.path(FIRST), attempts=[])
+    assert proof.next_rehearsal() == FIRST
+    change(proof.path("rehearsal"), attempts=[REHEARSED | {"result": "not passed", "instrument": closed.instrument()}])
+    with pytest.raises(proof.ProofError, match="with this very instrument"):
+        proof.next_rehearsal()
+
+
+@pytest.mark.parametrize("results", [("fail", "fail"), ("not passed", "fail"), ("fail", "not passed")])
+def test_after_two_that_did_not_pass_only_the_owner_opens_the_third(unrehearsed, capsys, results):
+    after(*results)
+    assert cli.main(["rehearsal"]) == cli.BROKEN and "Only the owner opens the third" in capsys.readouterr().err
+    change(proof.path("rehearsal-5"), owner_decision="2027-01-02: the third list, after a new repair")
+    assert proof.next_rehearsal() == "rehearsal-5"
+    after(*results, "fail")
+    with pytest.raises(proof.ProofError, match="all three lists are used up"):
+        proof.next_rehearsal()
+
+
+def test_after_a_pass_there_is_no_other_rehearsal(unrehearsed):
+    after("fail", "pass")
+    with pytest.raises(proof.ProofError, match="rehearsal-4 has passed"):
+        proof.next_rehearsal()
+
+
+def test_the_last_rehearsal_opens_the_proof_and_not_an_earlier_one(ready, capsys):
+    after("fail", "pass", instrument=closed.instrument())
+    assert cli.main(["proof"]) == cli.PASS
+
+
+def test_a_later_failure_closes_the_proof(ready, capsys):
+    after("not passed", "fail", instrument=closed.instrument())
+    change(proof.path("proof"), owner_decision="2026-12-29: go on")
+    refused(ready, capsys, "ended with 'fail'")
+
+
+# --- the false alarms of changed detectors ---------------------------------------------------------------
+
+
+def test_a_count_without_every_codec_and_detector_is_no_count(ready, capsys):
+    lim = json.loads(config.PATH.read_text())
+    good = lim["false_alarms"]
+    for codec in good["codecs"]:
+        less = {k: v for k, v in good["codecs"].items() if k != codec}
+        for codecs in (less, less | {codec: {"kinds": {}}}):
+            config.PATH.write_text(json.dumps(lim | {proof.COUNT: good | {"codecs": codecs}}))
+            change(proof.path("proof"), limits_sha256=proof.limits_sha256())
+            refused(ready, capsys, "does not have every codec")
+
+
+# --- the check of the collection --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "outcomes",
+    [
+        [],
+        [{"result": "fail"}],
+        [{"result": "fail"}, {}],  # not again until it passes
+        [{"instrument": "another"}],
+        [{"limits_sha256": "of other limits"}],
+    ],
+)
+def test_no_rehearsal_without_a_check_that_was_passed(unrehearsed, capsys, outcomes):
+    file = proof.path(closed.CHECK)
+    change(file, attempts=[checked(**o) for o in outcomes])
+    for nothing in (None, "", "go on"):  # a decision has a date
+        change(file, owner_decision=nothing)
+        assert cli.main(["rehearsal"]) == cli.BROKEN and "harness collection" in capsys.readouterr().err
+    assert unrehearsed[0] == []
+    change(file, owner_decision="2027-01-02: with this collection all the same")
+    assert proof.next_rehearsal() == FIRST
+
+
+def test_a_check_counts_only_with_the_limits_that_were_declared(unrehearsed):
+    assert proof.next_rehearsal() == FIRST
+    change(proof.path(FIRST), collection_limits_sha256=None)
+    change(proof.path(closed.CHECK), attempts=[checked(limits_sha256=None)])
+    with pytest.raises(proof.ProofError, match="harness collection"):
+        proof.next_rehearsal()
+
+
+def test_a_new_count_is_held_against_the_frozen_one(ready, capsys):
+    lim = json.loads(config.PATH.read_text())
+    now = lim["false_alarms"]["detectors_sha256"]
+    for allowed, stops in ((6, False), (7, True)):
+        new = {"false_alarms": rates(6) | {"detectors_sha256": "of before"}}
+        new |= {proof.COUNT: rates(allowed) | {"detectors_sha256": now}}
+        assert bool(proof.noisier(lim | new)) == stops
+    config.PATH.write_text(json.dumps(lim | new))
+    change(proof.path("proof"), limits_sha256=proof.limits_sha256())
+    refused(ready, capsys, "more false alarms than the frozen count allows: codec-40k-10ms mismatch: 7, not 6")
 
 
 @pytest.mark.parametrize("split", proof.ONCE)

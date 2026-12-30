@@ -350,6 +350,21 @@ fn after_a_shout_all_is_as_before() {
     assert!(back.iter().all(|gain| (gain - before).abs() < 2.0));
 }
 
+/// Somebody is excited for eleven seconds of speech and calms down. The level from before is still known then.
+#[test]
+fn after_a_long_loud_part_all_is_as_before() {
+    let mut sound = voice(12.0, -38.0);
+    let loud = sound.len() / FRAME_SAMPLES;
+    sound.extend(voice(11.0, -21.0));
+    let after = sound.len() / FRAME_SAMPLES;
+    sound.extend(voice(6.0, -38.0));
+    let run = run(config(Transmit::Continuous), &sound, |_, _| ());
+    let before = run.gains[loud - 1];
+    assert!(run.gains[after - 1] < before - 12.0, "{before}");
+    let back = &run.gains[after + 300..];
+    assert!(back.iter().all(|gain| (gain - before).abs() < 3.0));
+}
+
 /// Somebody became softer and then says something softer still. That is no sign that the loud voice is back.
 #[test]
 fn a_quiet_phrase_does_not_bring_an_old_level_back() {

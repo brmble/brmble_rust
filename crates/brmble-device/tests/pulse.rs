@@ -7,12 +7,13 @@
 //! ```
 #![cfg(target_os = "linux")]
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,13 +29,23 @@ const SOON: Duration = Duration::from_secs(20);
 struct Server {
     folder: PathBuf,
     process: Child,
+    /// More for the command line.
+    extra: &'static [&'static str],
 }
 
 impl Server {
     fn start() -> Self {
+        Self::start_with(&[])
+    }
+
+    fn start_with(extra: &'static [&'static str]) -> Self {
         let folder = Self::new_folder();
-        let process = Self::run(&folder);
-        let server = Self { folder, process };
+        let process = Self::run(&folder, extra);
+        let server = Self {
+            folder,
+            process,
+            extra,
+        };
         server.await_answer();
         server
     }
@@ -54,10 +65,11 @@ impl Server {
         }
     }
 
-    fn run(folder: &PathBuf) -> Child {
+    fn run(folder: &PathBuf, extra: &[&str]) -> Child {
         let socket = folder.join("socket");
         Command::new("pulseaudio")
             .args(["-n", "--daemonize=no", "--exit-idle-time=-1"])
+            .args(extra)
             .args([
                 "--realtime=no",
                 "--log-level=error",
@@ -111,7 +123,7 @@ impl Server {
     }
 
     fn start_again(&mut self) {
-        self.process = Self::run(&self.folder);
+        self.process = Self::run(&self.folder, self.extra);
         self.await_answer();
     }
 
@@ -472,6 +484,116 @@ impl Ear {
         println!("{what}: {level} samples ready, heard after {heard} us, {stats:?}");
         (level, stats.late + stats.underruns)
     }
+}
+
+/// The way to a server, on which everything that we send can be held up. What the server says comes at
+/// once. So it is a computer on which PulseAudio passes our sound on too late.
+struct Way {
+    address: PathBuf,
+    /// Nothing goes on before this.
+    until: Arc<Mutex<Instant>>,
+}
+
+impl Way {
+    fn to(server: &Server) -> Self {
+        let address = server.folder.join("way");
+        let listener = UnixListener::bind(&address).unwrap();
+        let until = Arc::new(Mutex::new(Instant::now()));
+        let (socket, held) = (server.folder.join("socket"), until.clone());
+        // It waits for others until the program ends. The rest ends with the server.
+        thread::spawn(move || {
+            for ours in listener.incoming() {
+                let (ours, theirs) = (ours.unwrap(), UnixStream::connect(&socket).unwrap());
+                let back = (theirs.try_clone().unwrap(), ours.try_clone().unwrap());
+                let held = held.clone();
+                thread::spawn(move || pass_on(ours, theirs, Some(&held)));
+                thread::spawn(move || pass_on(back.0, back.1, None));
+            }
+        });
+        Self { address, until }
+    }
+
+    fn backend(&self) -> Arc<dyn Backend> {
+        Arc::new(Pulse::new(Some(&format!(
+            "unix:{}",
+            self.address.display()
+        ))))
+    }
+
+    fn hold(&self, time: Duration) {
+        *self.until.lock().unwrap() = Instant::now() + time;
+    }
+}
+
+/// Until one of the two is gone.
+fn pass_on(mut from: UnixStream, mut to: UnixStream, held: Option<&Mutex<Instant>>) {
+    let mut bytes = vec![0; 1 << 16];
+    while let Ok(count @ 1..) = from.read(&mut bytes) {
+        if let Some(held) = held {
+            let until = *held.lock().unwrap();
+            thread::sleep(until.saturating_duration_since(Instant::now()));
+        }
+        if to.write_all(&bytes[..count]).is_err() {
+            break;
+        }
+    }
+    let _ = from.shutdown(std::net::Shutdown::Both);
+    let _ = to.shutdown(std::net::Shutdown::Both);
+}
+
+/// With short rounds a part of our sound is always on its way to the server. If it stays there too long, the
+/// device has nothing, but our own buffer never seems empty. So only the server knows about that hole.
+#[test]
+fn a_hole_that_only_the_server_sees_is_counted() {
+    const HOLES: usize = 5;
+    once(|| {
+        // With shared memory the sound would not go through the way.
+        let server = Server::start_with(&["--disable-shm=yes"]);
+        let way = Way::to(&server);
+        let (driver, mut reader) = capture(server.backend(), on("out.monitor"), |_| ());
+        let _microphone = driver.spawn().unwrap();
+        let _other = Hurry::start(&server);
+        let (events, started) = channel();
+        let on_event = move |event| drop(events.send(event));
+        let (driver, writer) = playback(way.backend(), on("out"), on_event);
+        let loudspeaker = driver.spawn().unwrap();
+        let player = Player::start(way.backend(), writer);
+        println!("{:?}", next(&started));
+        player.await_level(240);
+        thread::sleep(Duration::from_millis(500));
+        reader.read(|_| ());
+
+        let before = loudspeaker.stats();
+        let mut heard = Vec::new();
+        let mut listen = |time: Duration| {
+            let start = Instant::now();
+            while start.elapsed() < time {
+                reader.wait(Duration::from_millis(100));
+                reader.read(|block| heard.extend_from_slice(block.samples));
+            }
+        };
+        for _ in 0..HOLES {
+            way.hold(Duration::from_millis(9));
+            listen(Duration::from_millis(400));
+        }
+        let after = loudspeaker.stats();
+
+        let silent: Vec<usize> = heard
+            .chunk_by(|a, b| (*a == 0.0) == (*b == 0.0))
+            .filter(|part| part[0] == 0.0)
+            .map(<[f32]>::len)
+            .collect();
+        let counted = (after.late + after.underruns) - (before.late + before.underruns);
+        let missed = (after.starved + after.missed) - (before.starved + before.missed);
+        let result = format!("silent for {silent:?} samples, counted {counted} with {missed}");
+        println!("{result}");
+        // Of the time that it is held up, 5 ms were ready.
+        let sum: usize = silent.iter().sum();
+        let right = silent.len() == HOLES
+            && counted as usize == HOLES
+            && sum.abs_diff(missed as usize) <= HOLES * 48;
+        right.then_some(()).ok_or(result)
+    });
 }
 
 /// As in the rig, where official Mumble wants less than we do: it plays on the same device, and both

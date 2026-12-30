@@ -50,6 +50,8 @@ pub enum Row {
     Jump {
         up: bool,
     },
+    /// Shown: the time until the echo of another room is as well gone.
+    Move,
     /// With a microphone without noise.
     Quality,
     Level,
@@ -72,7 +74,7 @@ impl Row {
                 }
             }
             Self::EchoWhileBoth { .. } => 6,
-            Self::Jump { .. } => 7,
+            Self::Jump { .. } | Self::Move => 7,
             Self::Quality | Self::Level | Self::Treble { .. } => 8,
             Self::Game => 9,
         }
@@ -80,7 +82,7 @@ impl Row {
 
     /// If it counts for the verdict.
     pub fn decides(self) -> bool {
-        !matches!(self, Self::NearWeakerOverall { .. })
+        !matches!(self, Self::NearWeakerOverall { .. } | Self::Move)
     }
 
     /// The delay, for the rows about echo that is left.
@@ -126,6 +128,7 @@ impl fmt::Display for Row {
             }
             Self::Jump { up: true } => write!(f, "seconds after a jump from 20 to 80 ms"),
             Self::Jump { up: false } => write!(f, "seconds after a jump from 80 to 20 ms"),
+            Self::Move => write!(f, "*shown:* seconds after a change of the room"),
             Self::Quality => write!(f, "headset, ViSQOL against no canceller"),
             Self::Level => write!(f, "headset, level of the voice"),
             Self::Treble { from } => {
@@ -216,7 +219,7 @@ fn median(values: &mut [f64]) -> Option<f64> {
     values.sort_by(f64::total_cmp);
     let middle = values.len() / 2;
     let upper = *values.get(middle)?;
-    let even = values.len() % 2 == 0;
+    let even = values.len().is_multiple_of(2);
     Some(if even {
         (values[middle - 1] + upper) / 2.0
     } else {
@@ -225,7 +228,7 @@ fn median(values: &mut [f64]) -> Option<f64> {
 }
 
 /// Row 7: how long after the jump the echo is as well gone as before it.
-pub fn after_a_jump(piece: &Piece, parts: &Parts, up: bool) -> (Row, f64) {
+pub fn after_a_jump(piece: &Piece, parts: &Parts, row: Row) -> (Row, f64) {
     let (window, step) = (RATE / 2, RATE / 10);
     let count = active(&piece.echo);
     // A window in which nobody talks says nothing.
@@ -239,7 +242,7 @@ pub fn after_a_jump(piece: &Piece, parts: &Parts, up: bool) -> (Row, f64) {
         .filter_map(gone)
         .collect();
     let Some(before) = median(&mut before) else {
-        return (Row::Jump { up }, f64::NAN);
+        return (row, f64::NAN);
     };
     let after: Vec<(usize, f64)> = (MIDDLE..=LENGTH - RATE / 10 - window)
         .step_by(step)
@@ -247,7 +250,7 @@ pub fn after_a_jump(piece: &Piece, parts: &Parts, up: bool) -> (Row, f64) {
         .collect();
     // Too few to be back in: then nobody knows, and that is not the same as never.
     if after.len() < WINDOWS {
-        return (Row::Jump { up }, f64::NAN);
+        return (row, f64::NAN);
     }
     let back = after
         .windows(WINDOWS)
@@ -255,7 +258,7 @@ pub fn after_a_jump(piece: &Piece, parts: &Parts, up: bool) -> (Row, f64) {
     let time = back.map_or(NEVER, |windows| {
         (windows[0].0 + window - MIDDLE) as f64 / RATE as f64
     });
-    (Row::Jump { up }, time.min(NEVER))
+    (row, time.min(NEVER))
 }
 
 /// Row 8 without ViSQOL: how far the level and the treble of the voice are off, up or down.
@@ -315,6 +318,29 @@ pub fn interval(values: &[(usize, f64)]) -> Found {
     }
 }
 
+/// Ours, Mumble and the difference on the same pieces, for what is only shown. Nothing if a number is missing.
+pub fn compare(ours: &[Number], mumble: &[Number], row: Row) -> Option<(f64, f64, Found)> {
+    let mine = |numbers: &[Number]| -> Vec<Number> {
+        let mut mine: Vec<Number> = numbers.iter().copied().filter(|n| n.row == row).collect();
+        mine.sort_by_key(|number| (number.speaker, number.place));
+        mine
+    };
+    let (ours, mumble) = (mine(ours), mine(mumble));
+    let places = |numbers: &[Number]| -> Vec<(usize, u64)> {
+        numbers.iter().map(|n| (n.speaker, n.place)).collect()
+    };
+    let whole = ours
+        .iter()
+        .chain(&mumble)
+        .all(|number| number.get().is_finite());
+    if ours.is_empty() || !whole || places(&ours) != places(&mumble) {
+        return None;
+    }
+    let pairs = ours.iter().zip(&mumble);
+    let more: Vec<_> = pairs.map(|(a, b)| (a.speaker, a.get() - b.get())).collect();
+    Some((mean(&ours, row), mean(&mumble, row), interval(&more)))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Passes,
@@ -328,7 +354,7 @@ pub enum Outcome {
 pub struct Judged {
     pub row: Row,
     pub ours: f64,
-    /// Not for rows without a comparison.
+    /// Not if a number is missing.
     pub mumble: Option<f64>,
     /// What the margin is held against.
     pub found: Found,
@@ -386,9 +412,8 @@ fn judge_one(set: &Set, speakers: usize, ours: &[Number], mumble: &[Number], row
         found.sort_unstable();
         speakers > 0 && mine.clone().all(|number| number.get().is_finite()) && wanted.eq(found)
     };
-    let compared = row.number() < 8;
-    let mut there = whole(ours, row) && whole(ours, row.at_20_ms());
-    there &= !compared || whole(mumble, row);
+    // Of Mumble too in rows 8 and 9, which are not held against it: the rule says so for every row.
+    let mut there = whole(ours, row) && whole(ours, row.at_20_ms()) && whole(mumble, row);
     if let Row::Jump { .. } = row {
         there &= [20, 80]
             .into_iter()
@@ -411,9 +436,6 @@ fn judge_one(set: &Set, speakers: usize, ours: &[Number], mumble: &[Number], row
         };
     }
     let mut judged = judge_row(ours, mumble, row);
-    if !whole(mumble, row) {
-        judged.mumble = None;
-    }
     let ends = [judged.found.mean, judged.found.low, judged.found.high];
     if !ends.into_iter().all(f64::is_finite) {
         (judged.outcome, judged.why) = (Outcome::Open, "not finite");
@@ -463,7 +485,7 @@ fn judge_row(ours: &[Number], mumble: &[Number], row: Row) -> Judged {
         Row::Level => within(0.5, "against no canceller"),
         Row::Treble { .. } => within(1.0, "against no canceller"),
         Row::Game => below(&own(), -10.0, "against the noise"),
-        Row::Jump { .. } => {
+        Row::Jump { .. } | Row::Move => {
             let mut judged = below(&differences(ours, row, mumble, row), 0.5, "against Mumble");
             // Mumble takes too little away before the jump at one of the two delays.
             let bar = |delay| mean(mumble, Row::LaterEcho { delay }) <= -NO_BAR;
@@ -519,7 +541,7 @@ mod tests {
         let value = |row: Row| match row {
             Row::FirstEcho { .. } | Row::LaterEcho { .. } | Row::EchoWhileBoth { .. } => -10.0,
             Row::NearWeaker { .. } | Row::NearWeakerOverall { .. } => 1.0,
-            Row::Jump { .. } => 3.0,
+            Row::Jump { .. } | Row::Move => 3.0,
             Row::Quality | Row::Level | Row::Treble { .. } => 0.0,
             Row::Game => -30.0,
         };
@@ -583,14 +605,11 @@ mod tests {
                 let mut broken = whole.clone();
                 change(&mut broken, last);
                 assert_eq!(outcome(&broken, &whole, row), Outcome::Open, "ours, {row}");
-                // Rows 8 and 9 are not held against Mumble.
-                if row.number() < 8 {
-                    assert_eq!(
-                        outcome(&whole, &broken, row),
-                        Outcome::Open,
-                        "Mumble, {row}"
-                    );
-                }
+                assert_eq!(
+                    outcome(&whole, &broken, row),
+                    Outcome::Open,
+                    "Mumble, {row}"
+                );
             }
         }
         assert!(
@@ -632,7 +651,7 @@ mod tests {
     #[test]
     fn a_jump_with_nobody_before_or_after_it_gives_no_number() {
         let sound = |talks: Range<usize>| -> Vec<f32> {
-            let at = |n: usize| if n % 2 == 0 { 0.1 } else { -0.1 };
+            let at = |n: usize| if n.is_multiple_of(2) { 0.1 } else { -0.1 };
             let sound = (0..LENGTH).map(|n| if talks.contains(&n) { at(n) } else { 0.0 });
             sound.collect()
         };
@@ -652,7 +671,7 @@ mod tests {
                 near: silence,
                 echo,
             };
-            after_a_jump(&piece, &parts, true).1
+            after_a_jump(&piece, &parts, Row::Move).1
         };
         assert_eq!(time(BEGIN..LENGTH), 0.5);
         assert!(time(BEGIN..MIDDLE).is_nan());

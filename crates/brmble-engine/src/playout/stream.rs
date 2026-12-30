@@ -10,7 +10,7 @@ use super::store::{Came, Ends, Span, Store};
 use super::{Budget, Counters, Event, Playhead, PlayoutConfig, Received, Source, Stop};
 use crate::codec::copies::DISTANCE;
 use crate::codec::{Concealment, Decoder, Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
-use crate::dsp::{Cut, Fifo, HALF, Kernel, MAX_PERIOD, MIN_PERIOD, rise};
+use crate::dsp::{Cut, Fifo, HALF, Kernel, MIN_PERIOD, rise};
 use crate::{Time, samples};
 
 const FRAME: i64 = FRAME_SAMPLES as i64;
@@ -33,8 +33,12 @@ const SPEED: f64 = 0.004;
 const CLOSE: i64 = 12;
 /// More delay than this too much is corrected by taking out pitch periods: 15 ms.
 const FAR: i64 = 720;
-/// Where that stops again, and where too little delay is corrected by repeating them: 5 ms.
+/// Where that stops again: 5 ms.
 const NEAR: i64 = 240;
+/// If a packet was late, a pitch period is repeated that may add this much more delay than is needed: 7 ms. With
+/// less room fewer periods fit, and then more packets come too late, most of all when somebody begins (measured, see
+/// the README).
+const BEYOND: i64 = 336;
 /// Time between two of those corrections, and how long to look for a good place.
 const REST: i64 = 1440;
 const PATIENCE: i64 = 4800;
@@ -518,6 +522,15 @@ impl Stream {
         };
         // Above 0 there is too little delay.
         let mut error = self.needed() - round.clock - target;
+        let delay = &round.config.delay;
+        // A correction goes on until nothing is left, and never turns round for what would not start one.
+        let done = (1.0 - self.speed) * error as f64 <= 0.0;
+        if done && -samples(delay.down) < error && error < samples(delay.up) {
+            // Close enough, and what a hold-up cost is made up for.
+            self.speed = 1.0;
+            (self.cutting, self.wanting, self.behind) = (false, 0, None);
+            return;
+        }
         if self.rest <= 0 {
             error += self.stretch(error, round);
         } else if self.behind.is_some() && error < -NEAR {
@@ -542,7 +555,7 @@ impl Stream {
         let since = self.behind.map(|since| round.clock - since);
         let changed = if error > CLOSE && round.clock - self.late_at < RECENT {
             self.prefetch(Fifo::repeat_needs(), round);
-            self.fifo.repeat(MAX_PERIOD, force) as i64
+            self.fifo.repeat((error + BEYOND) as usize, force) as i64
         } else if error < -NEAR && since.is_some_and(|since| since < SILENCE_FIRST) {
             return self.cut_silence(error, round);
         } else if error < -FAR || (error < -NEAR && (self.cutting || self.is_quiet(round))) {

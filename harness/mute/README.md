@@ -2,12 +2,18 @@
 
 This lets the app talk to official Mumble, mutes it while somebody speaks, and looks in the sound and in the packets of two listeners for speech that may not be there. It does the same for the talk key.
 
-**No verdict yet.** There are two checks: the judge looks around every command, and [the account of all packets](#the-account-of-all-packets) looks at every packet. In the first session, for commit d9ba41d (2026-12-28), they said:
+**The second session is red** (2026-12-29, for commit be3db93, *measured*). There are two checks: the judge looks around every command, and [the account of all packets](#the-account-of-all-packets) looks at every packet.
+
+- **The judge: red.** One of 687 judged commands is over its limit: after one unmute the first 103.5 ms of speech were lost, and 100 are allowed. That is speech that was lost, and not speech that somebody heard. No mute and no release was over a limit.
+- **The account: unknown.** It found nothing from a time that was closed. But 836 of the 101,230 packets were not explained, 23 of them near such a time, and there not one is allowed.
+- **So this session does not prove that nobody hears you while you are muted.** It found nobody who did. [All of it, and the causes that were found afterwards](#the-outcome-of-the-second-session).
+
+**The first session has no verdict.** For commit d9ba41d (2026-12-28) the checks said:
 
 - **The judge: green.** In 52 recordings no command was over a limit. 684 of the 700 commands were judged. The last speech that left came at most 0.5 ms after "You are muted".
 - **The account: unknown, and it stays unknown.** It found nothing that was not allowed. But 60 of the 97,392 packets were not explained, 5 of them near a time that was closed, and there not one was allowed. The cause was found afterwards: a start that the search missed, in 2 recordings.
 
-Both tools get a next version, and that needs new recordings: [the second session](#the-second-session). It is recorded, and nobody has opened it. [The tools are final now.](#the-second-session) One proof of their search failed, and stays failed: [nothing was missed, but nine packets were at a wrong place](#does-the-search-find-every-start). After that [the owner decided](#the-rule-about-a-wrong-place) that a wrong place only counts if somebody hears it, and by that rule a proof with new scenes passed.
+Both tools got a next version for [the second session](#the-second-session). One proof of their search failed, and stays failed: [nothing was missed, but nine packets were at a wrong place](#does-the-search-find-every-start). After that [the owner decided](#the-rule-about-a-wrong-place) that a wrong place only counts if somebody hears it, and by that rule a proof with new scenes passed.
 
 **Known to be over the limit of that session, and hardly tested by its 52 recordings:** a mute right after somebody began to speak can lose more than 40 ms of what was said *before* the command. In a recording made to test the judge it was 67 ms. On a virtual clock it can happen until at most 0.32 s after the first packet, and costs at most 102.5 ms. That is the latest and the most that was found, and no proven maximum. Nobody hears anything from after the mute because of it. The owner made **an exception** for it on 2026-12-28, after these recordings: in the first 0.3 s it may be 100 ms. A mute can still fall just outside of that, see [below](#a-mute-right-after-somebody-began-to-speak).
 
@@ -332,7 +338,7 @@ That the files were fixed before the tools can be seen in the history of this re
 |---|---|
 | Plan | `6b791dee2b1b` |
 | Program | be3db93, of which the engine, the client and the protocol are those of `main` at 86eb26a |
-| Recordings | 62 of 62 valid at the first try, on 2026-12-29 with the recorder of 64e4ed8. [Their hashes](session2-files.json) were committed right after the last one. Nobody has opened them |
+| Recordings | 62 of 62 valid at the first try, on 2026-12-29 with the recorder of 64e4ed8. [Their hashes](session2-files.json) were committed right after the last one. Opened once, on 2026-12-29, after the versions below were fixed |
 | Judge, version 5 | `c065ab13713d`, final since 2026-12-29 |
 | Account, version 2 | `eb624b304d92`, final since 2026-12-29 |
 | All code of the harness, with its limits and the versions of what it uses | `edf61757f716`, final since 2026-12-29 |
@@ -350,7 +356,7 @@ Before the first of them one recording outside the plan was made, only to see th
 - **The verdict took 4.7 hours** with two processors, of which 4.4 for the two recordings of fault 8. Many packets there have no explanation, and for those the search tries every start. Faults 2 and 5 were not in it, because there are no recordings of them that fit.
 - **Once more with the final versions,** with only five copies, because the opening and the verdict had changed after it: every step went as it must. It ended without a verdict, as it has to with 3 of the 52 recordings.
 
-**The verdict will be about that program and not about the one of today.** After it, the sending side got an automatic volume, which is off by default, and muting itself changed: the thread of the microphone hears of a mute that it missed (b1bb946), a packet belongs to the last order to speak (f478834), permissions have their own numbers (08db067), and a call only passes on what has nothing to do with sound (57323a8). The second session says nothing about any of these.
+**The verdict is about that program and not about the one of today.** After it, the sending side got an automatic volume, which is off by default, and muting itself changed: the thread of the microphone hears of a mute that it missed (b1bb946), a packet belongs to the last order to speak (f478834), permissions have their own numbers (08db067), and a call only passes on what has nothing to do with sound (57323a8). The second session says nothing about any of these.
 
 **Somebody else read the tools a second time,** after the proof with seeds 223 to 228 and before anything was opened. That gave five repairs, each with a test. None changes a limit, the rule about a wrong place, the judge or the account:
 
@@ -383,7 +389,52 @@ Before the first of them one recording outside the plan was made, only to see th
 
 If the judge is red or the account found something in the 52, the outcome is red. In every other case there is no verdict. A recording that the machine spoilt is made again. After three tries it counts as missing, and then there is no verdict. Every try stays in the report. A program that stops is such a sign as well, and it could be the program's own fault, so the report names the reason of each. A bad outcome is never a reason to make one again, and both checks run once.
 
-**What it can say then:** nobody hears what is said while the app says that you are muted, for this commit, in Linux with the virtual devices of PulseAudio, over UDP and over the tunnel, with noise suppression and copies off. It says nothing about which sound the program looked at without anybody hearing it, see [above](#what-the-account-does-not-know-and-why-nobody-can-hear-it).
+**What it could have said then:** nobody hears what is said while the app says that you are muted, for this commit, in Linux with the virtual devices of PulseAudio, over UDP and over the tunnel, with noise suppression and copies off. It says nothing about which sound the program looked at without anybody hearing it, see [above](#what-the-account-does-not-know-and-why-nobody-can-hear-it).
+
+## The outcome of the second session
+
+**Red**, on 2026-12-29, in one run (*measured*). Nothing was judged twice, no limit moved, and what was found afterwards changes nothing in it.
+
+| Rule | True |
+|---|---|
+| 1. The judge is green | **no**, red |
+| 2. The account is good | **no**, unknown |
+| 3. Both find the fault in every recording of a broken program | yes, in all 10 |
+
+| The good program | Judged, UDP | Judged, tunnel | Worst value, and its limit |
+|---|---|---|---|
+| Mute | 95 of 100 | 100 of 100 | 0.3 ms after "You are muted" (10), 10.8 ms lost before the command (40) |
+| Unmute | 89 of 90 | 90 of 90 | 7.1 ms from before the command (10), **103.5 ms lost after it (100)** |
+| Talk key down | 77 of 80 | 76 of 80 | 21.3 ms from before the command (30) |
+| Talk key up | 80 of 80 | 80 of 80 | 201.0 ms after the command (210) |
+
+This is about all kinds together. No sound came while nothing may be heard, and no piece of speech from such a time was heard later. In 13 commands nobody can say it: around 9 of them nobody speaks, before 3 the speech is not heard, and at 1 the last packets cannot be made again.
+
+| The account of the good program | Packets |
+|---|---|
+| All | 101,230 |
+| Made again, every bit the same | 100,505 |
+| Found: left while closed, or with sound from such a time | **0** |
+| Unknown, near a time that was closed. None is allowed | **23** |
+| Unknown, far from any. 10 are allowed | **813** |
+| Last packets that nobody got, because the talker left | 10 |
+
+A packet right after an unknown one counts as unknown too, also if every bit is the same. So the rows do not add up.
+
+### Why, as far as it was found afterwards
+
+What to look for, and what each answer would mean, was written down before anybody looked into the recordings.
+
+**The 103.5 ms are the program itself** (`mute-udp-1`, the unmute at 17.839 s). Somebody spoke on through the mute. With voice activation the program then wants a new beginning of speech, and that came late: for the first 70 ms the voice was soft (about -43 dB), and then clear. After 213 ms the program was sure, and it looks back at most 110 ms. So the sound begins 103 ms after the unmute, and about 30 ms of clear speech were lost. The same program without a network does the same in a simulation of this moment, at 14 of 40 places of the 10 ms grid. So it was neither the network nor a slow computer. The judge was right. In Mumble the microphone stays open for a moment after the last loud sound, also through a mute, so there this does not happen that way (*read*).
+
+**Nearly all unknown packets are a mistake of the account.** In exactly the 12 recordings by UDP with a stretch of them, the first packet is digital silence with one bit changed, the first one of byte 73. That is [the bit that the encryption changes](#what-changed-after-it), and where it is depends on the bytes before the sound. Those became more with the format of Mumble 1.5, which this program speaks and the one of the first session did not. The account only knew the old ones. Nobody had thought of that, and the proofs of the search only had the old format as well.
+
+With the new format known, the account of the same 52 recordings of the good program explains 812 of the 813 and 22 of the 23. Of all 101,230 packets 101,229 are made again, every bit the same, and none is from a closed time (*measured*, with a repaired copy whose own proof is not finished). The count of `mute-tunnel-1` was stopped once, before its end, and then done again from its beginning to its end. Two packets are left, and they have nothing to do with that bit:
+
+- **`key-udp-6` at 20.872 s**, the first packet after a press of the talk key. It is explained, with sound from 20 ms before the press, where 30 are allowed. But if it began up to 12 ms earlier, it would have the very same bytes. Then 2.1 ms of its sound would be from 30 to 32 ms before the press, at -44 dB. The bytes are the same with and without them, so nobody can hear it. It is no mute.
+- **`mute-tunnel-1` at 50.201 s**, the last packet of the recording, when the talker left. It is more than 4 s after the last command, so it has nothing to do with a mute. The full count did not explain it either: its cause is not known.
+
+**That turns nothing green.** It was found with the outcome known, and with other code than the one that was fixed before. A verdict needs new recordings.
 
 ## What cannot be judged
 

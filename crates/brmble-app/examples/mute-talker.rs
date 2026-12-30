@@ -178,6 +178,7 @@ mod talker {
                 backend: Arc::new(brmble_device::Pulse::new(None)),
                 keyboard: Some(Arc::new(keyboard.clone())),
                 only_here: true,
+                updates: None,
             })
             .map_err(|error| format!("the worker does not start: {error}"))?;
             let (host, port) = server.rsplit_once(':').ok_or("--server needs a port")?;

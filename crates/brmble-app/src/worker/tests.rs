@@ -1,6 +1,8 @@
 //! With the real client and a server in this process. All folders are made up and disappear again, and
 //! all devices are imagined.
 
+#[path = "tests/chat.rs"]
+mod chat;
 #[path = "tests/hang.rs"]
 mod hang;
 #[path = "tests/key.rs"]
@@ -9,6 +11,8 @@ mod key;
 mod pace;
 #[path = "tests/sound.rs"]
 pub(crate) mod sound;
+#[path = "tests/update.rs"]
+mod updates;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -118,6 +122,8 @@ struct Desk {
     microphone: DeviceId,
     loudspeaker: DeviceId,
     keyboard: Imagined,
+    /// For the next program that starts here.
+    updates: Mutex<Option<update::Options>>,
     /// See [`Options::unanswered`].
     unanswered: Arc<AtomicBool>,
     /// The loudest sample that the microphone heard since somebody asked, how many samples, and the
@@ -142,6 +148,7 @@ impl Desk {
             microphone,
             loudspeaker,
             keyboard: Imagined::default(),
+            updates: Mutex::default(),
             unanswered: Arc::default(),
             heard: Arc::default(),
             start: Instant::now(),
@@ -224,6 +231,7 @@ impl Program {
             backend: desk.computer.clone(),
             keyboard: Some(Arc::new(desk.keyboard.clone())),
             only_here,
+            updates: desk.updates.lock().unwrap().take(),
             unanswered: desk.unanswered.clone(),
         };
         let (front, changes, worker) = start(options).unwrap();
@@ -307,11 +315,12 @@ impl Program {
         start.elapsed()
     }
 
-    fn close(self) {
+    fn close(self) -> Option<Swap> {
         drop(self.front);
         let start = Instant::now();
-        self.worker.finish();
+        let swap = self.worker.finish();
         assert!(start.elapsed() < FAREWELL, "the worker does not end");
+        swap
     }
 }
 
@@ -1360,6 +1369,33 @@ fn the_old_picture_stays_until_the_new_one_is_whole() {
     told.user(8, "Fennel");
     told.tell(Event::UserLeft(7));
     assert_eq!(told.model.users.keys().collect::<Vec<_>>(), [&8]);
+}
+
+/// The server can use a number again, and we do not see that while we are away.
+#[test]
+fn what_belongs_to_a_channel_goes_with_it() {
+    let mut told = Told::online();
+    let owner = |told: &Told| told.model.chat.owner(5);
+    let first = owner(&told);
+    for (name, stays) in [("Raid Planning", true), ("Cooking", false)] {
+        told.offline(OfflineReason::TimedOut, true);
+        told.tell(Event::Connecting);
+        told.channel(ROOT_CHANNEL, "Night Shift");
+        told.channel(5, name);
+        told.user(1, "Rook");
+        told.tell(Event::Online { session: 1 });
+        assert_eq!(owner(&told) == first, stays, "{name}");
+    }
+    let second = owner(&told);
+    told.channel(5, "Baking");
+    assert_eq!(owner(&told), second, "a new name while we are there");
+    let mut owners = vec![first, second];
+    for _ in 0..2 {
+        told.tell(Event::ChannelRemoved(5));
+        told.channel(5, "Baking");
+        assert!(!owners.contains(&owner(&told)), "it was somebody else's");
+        owners.push(owner(&told));
+    }
 }
 
 #[test]

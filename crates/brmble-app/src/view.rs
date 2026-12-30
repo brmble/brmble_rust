@@ -2,6 +2,7 @@
 
 mod bar;
 mod channels;
+mod chat;
 mod field;
 mod frame;
 mod key;
@@ -13,7 +14,9 @@ mod people;
 mod scroll;
 mod settings;
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,6 +33,7 @@ use gpui::{
 use crate::link::{Front, Intent};
 use crate::model::{Item, Model, Stage, Talk};
 use crate::words;
+use chat::ChatView;
 use field::Field;
 use key::Swallowed;
 use look::{BACKGROUND, FONT, INK};
@@ -41,6 +45,9 @@ actions!(brmble, [NextPart, PreviousPart]);
 /// How often the window looks for signs of life during a call.
 const LOOK: Duration = Duration::from_millis(100);
 
+/// How often the window looks whether nobody can see it, until it is shown.
+const HIDDEN: Duration = Duration::from_secs(5);
+
 /// Without a word from the system that something is down, a hold does not last longer than this.
 const LONGEST_UNSEEN: Duration = Duration::from_secs(60);
 
@@ -48,7 +55,14 @@ const LONGEST_UNSEEN: Duration = Duration::from_secs(60);
 const SMALLEST: (f32, f32) = (960., 600.);
 
 /// Opens the window and returns when it is closed.
-pub fn run(front: Front, changes: Receiver<()>, (width, height): (f32, f32)) {
+///
+/// Calls `shown` once the window is there: after its first picture, or if nobody can see it.
+pub fn run(
+    front: Front,
+    changes: Receiver<()>,
+    (width, height): (f32, f32),
+    shown: impl FnOnce() + 'static,
+) {
     let app = gpui_platform::application().with_assets(look::Assets);
     app.run(move |cx| {
         #[cfg(feature = "driver")]
@@ -77,6 +91,7 @@ pub fn run(front: Front, changes: Receiver<()>, (width, height): (f32, f32)) {
             ..WindowOptions::default()
         };
         let window = cx.open_window(options, |window, cx| {
+            when_shown(shown, window, cx);
             cx.new(|cx| View::new(front, changes, window, cx))
         });
         cx.spawn(async move |cx| {
@@ -87,6 +102,36 @@ pub fn run(front: Front, changes: Receiver<()>, (width, height): (f32, f32)) {
         })
         .detach();
     });
+}
+
+/// The program that this one replaced goes away after this, and without it there is no way back. So a window
+/// that shows nothing does not count, unless it is behind another one or minimized: Windows then gives us
+/// nothing to draw.
+fn when_shown(shown: impl FnOnce() + 'static, window: &mut Window, cx: &mut App) {
+    let shown = Rc::new(RefCell::new(Some(shown)));
+    let first = shown.clone();
+    // The first one can come before the first picture.
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |_, _| {
+            if let Some(shown) = first.take() {
+                shown();
+            }
+        });
+    });
+    window
+        .spawn(cx, async move |cx| {
+            while shown.borrow().is_some() {
+                cx.background_executor().timer(HIDDEN).await;
+                let Ok(visible) = cx.update(|window, _| window.is_visible()) else {
+                    // It is gone, and nobody ever saw it.
+                    return;
+                };
+                if !visible && let Some(shown) = shown.take() {
+                    shown();
+                }
+            }
+        })
+        .detach();
 }
 
 /// Font and keys, once per program.
@@ -183,6 +228,10 @@ struct View {
     /// The real state of a key or button. Tests have their own.
     is_down: fn(Input) -> Option<bool>,
 
+    chat: ChatView,
+    /// What the user writes for the others.
+    words: Entity<Field>,
+
     /// The person whose volume is open.
     adjusted: Option<u32>,
 
@@ -191,7 +240,7 @@ struct View {
     /// The button that chooses the talk key.
     key: FocusHandle,
     swallowed: Swallowed,
-    _subscriptions: [Subscription; 7],
+    _subscriptions: [Subscription; 10],
 }
 
 impl View {
@@ -209,7 +258,17 @@ impl View {
         };
         let address = field("connect-address", "Address of the server", false, cx);
         let password = field("connect-password", "Password of the server", true, cx);
+        let words = cx.new(|cx| Field::new("chat-text", "Message", false, cx).prose(chat::LONGEST));
+        let writing = words.read(cx).focus_handle().clone();
         let subscriptions = [
+            cx.on_focus(&writing, window, |this, window, cx| {
+                this.tell_writes(window, cx);
+            }),
+            cx.on_blur(&writing, window, |this, window, cx| {
+                this.tell_writes(window, cx);
+            }),
+            // The button to send is only there with a text.
+            cx.observe(&words, |_, _, cx| cx.notify()),
             cx.observe(&address, |this, _, cx| this.address_changed(cx)),
             cx.observe(&password, |this, _, cx| this.password_changed(cx)),
             cx.on_blur(&talk, window, |this, window, cx| {
@@ -257,6 +316,7 @@ impl View {
                         this.look(window, cx);
                     }
                     this.check_hold(cx);
+                    this.follow_chat(window, cx);
                 });
                 if looked.is_err() {
                     return;
@@ -287,6 +347,8 @@ impl View {
             talk,
             held: None,
             is_down: input::is_down,
+            chat: ChatView::default(),
+            words,
             adjusted: None,
             open_settings: stop(cx),
             settings: false,
@@ -341,6 +403,10 @@ impl View {
         }
         self.known = known;
         let before = std::mem::replace(&mut self.model, model);
+        if self.model.restarts {
+            window.remove_window();
+            return;
+        }
         if !self.has_talk_button() {
             // Nobody would hear that it goes up.
             self.release(cx);
@@ -352,12 +418,17 @@ impl View {
             self.page_scroll.reset();
             self.adjusted = None;
             self.people_scroll.reset();
+            if Page::from(&self.model.stage) != Page::Main {
+                self.chat.close();
+                self.words.update(cx, |field, cx| field.set("", cx));
+            }
             self.fill_in(cx);
             self.start(window, cx);
             if let Some(channel) = self.model.own_channel() {
                 self.cursor = Item::Channel(channel);
             }
         }
+        self.follow_chat(window, cx);
         cx.notify();
     }
 
@@ -513,7 +584,7 @@ impl Render for View {
                     .child(column)
                     .when(main, |row| row.child(self.side(narrow, window, cx))),
             )
-            .children(voice.map(|voice| self.bar(&voice, narrow, low, cx)))
+            .children(voice.map(|voice| self.bar(&voice, narrow, low, window, cx)))
     }
 }
 

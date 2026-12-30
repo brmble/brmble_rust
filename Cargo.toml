@@ -11,11 +11,14 @@ publish = false
 
 [workspace.dependencies]
 brmble-proto = { path = "crates/brmble-proto" }
+brmble-chat = { path = "crates/brmble-chat" }
 brmble-engine = { path = "crates/brmble-engine" }
+brmble-echo = { path = "crates/brmble-echo" }
 brmble-noise = { path = "crates/brmble-noise" }
 brmble-device = { path = "crates/brmble-device" }
 brmble-client = { path = "crates/brmble-client" }
 brmble-testkit = { path = "crates/brmble-testkit" }
+brmble-update = { path = "crates/brmble-update" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -40,6 +43,10 @@ opt-level = 1
 
 # The network of the noise suppression has ten million sums for each second of sound.
 [profile.dev.package.brmble-noise]
+opt-level = 3
+
+# Echo cancellation has some hundred million sums for each second of sound.
+[profile.dev.package.brmble-echo]
 opt-level = 3
 
 [profile.dev.package.realfft]
