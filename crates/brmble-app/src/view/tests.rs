@@ -6,6 +6,8 @@ mod chat;
 mod kept;
 #[path = "tests/key.rs"]
 mod key;
+#[path = "tests/select.rs"]
+mod select;
 #[path = "tests/talk.rs"]
 mod talk;
 #[path = "tests/update.rs"]
