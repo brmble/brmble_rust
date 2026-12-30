@@ -10,7 +10,7 @@ fn pair(seed: u8) -> Ed25519KeyPair {
     Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap()
 }
 
-fn key(seed: u8) -> Key {
+pub(crate) fn key(seed: u8) -> Key {
     pair(seed).public_key().as_ref().try_into().unwrap()
 }
 
@@ -24,13 +24,22 @@ fn sign(signed: &str) -> Vec<u8> {
     format!("{signed}{SIGNATURE}{signature}\n").into_bytes()
 }
 
-fn zip() -> Zip {
-    let hash = ring::digest::digest(&ring::digest::SHA256, ZIP);
+fn zip_of(version: Version, bytes: &[u8]) -> Zip {
+    let hash = ring::digest::digest(&ring::digest::SHA256, bytes);
     Zip {
-        version: version("0.1.0-test.15"),
-        size: ZIP.len() as u64,
+        version,
+        size: bytes.len() as u64,
         sha256: hash.as_ref().try_into().unwrap(),
     }
+}
+
+fn zip() -> Zip {
+    zip_of(version("0.1.0-test.15"), ZIP)
+}
+
+/// The file of a release with this zip, right for `key(7)`.
+pub(crate) fn signed_file(version: Version, zip: &[u8]) -> Vec<u8> {
+    sign(&zip_of(version, zip).lines())
 }
 
 fn read(file: &[u8]) -> Result<Zip, Refusal> {

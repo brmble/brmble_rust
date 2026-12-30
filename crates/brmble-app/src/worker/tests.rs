@@ -11,6 +11,8 @@ mod key;
 mod pace;
 #[path = "tests/sound.rs"]
 pub(crate) mod sound;
+#[path = "tests/update.rs"]
+mod updates;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -120,6 +122,8 @@ struct Desk {
     microphone: DeviceId,
     loudspeaker: DeviceId,
     keyboard: Imagined,
+    /// For the next program that starts here.
+    updates: Mutex<Option<update::Options>>,
     /// See [`Options::unanswered`].
     unanswered: Arc<AtomicBool>,
     /// The loudest sample that the microphone heard since somebody asked, how many samples, and the
@@ -144,6 +148,7 @@ impl Desk {
             microphone,
             loudspeaker,
             keyboard: Imagined::default(),
+            updates: Mutex::default(),
             unanswered: Arc::default(),
             heard: Arc::default(),
             start: Instant::now(),
@@ -226,6 +231,7 @@ impl Program {
             backend: desk.computer.clone(),
             keyboard: Some(Arc::new(desk.keyboard.clone())),
             only_here,
+            updates: desk.updates.lock().unwrap().take(),
             unanswered: desk.unanswered.clone(),
         };
         let (front, changes, worker) = start(options).unwrap();
@@ -309,11 +315,12 @@ impl Program {
         start.elapsed()
     }
 
-    fn close(self) {
+    fn close(self) -> Option<Swap> {
         drop(self.front);
         let start = Instant::now();
-        self.worker.finish();
+        let swap = self.worker.finish();
         assert!(start.elapsed() < FAREWELL, "the worker does not end");
+        swap
     }
 }
 

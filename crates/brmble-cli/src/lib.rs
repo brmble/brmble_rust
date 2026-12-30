@@ -3,6 +3,7 @@
 //!
 //! [`run`] gets the audio system as an argument, so that the test rig can use one of its own.
 
+mod chat;
 mod files;
 mod options;
 mod show;

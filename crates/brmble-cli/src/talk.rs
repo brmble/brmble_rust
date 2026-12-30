@@ -17,6 +17,7 @@ use brmble_device::{
     Backend, Connection, DeviceId, Direction, Selection, Stats, Status, StreamConfig,
 };
 
+use crate::chat::Written;
 use crate::files::Files;
 use crate::options::{Error, Options, Sound, parse_mode};
 use crate::show::{self, clean, kbps, report};
@@ -41,6 +42,8 @@ const COMMANDS: &str = "\
   mode MODE      voice, key or continuous
   join CHANNEL   goes to a channel
   say TEXT       writes to everybody in our channel
+  older          shows older messages of the chat, if the server has one
+  again          sends what did not leave once more
   volume N       of everybody, 1 is unchanged
   level NAME N   volume of one user
   who            who is here
@@ -151,6 +154,9 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
             ended = Err("this check failed, see the result above".into());
         }
     }
+    if let Some(chat) = me.chat.take() {
+        chat.close();
+    }
     drop(me);
     if let Some(files) = files {
         files.close()?;
@@ -224,9 +230,15 @@ fn arrived(arrived: bool) -> Result<(), Error> {
 /// One user with a call.
 struct Peer {
     name: String,
+    host: String,
     call: Call,
     events: Events,
     texts: Texts,
+    /// Of a Brmble server. Another one has none.
+    chat: Option<Written>,
+    identity: Identity,
+    /// The other user of a check writes nothing and reads nothing.
+    has_chat: bool,
     devices: Receiver<(Direction, brmble_device::Event)>,
     /// Names by session and by number.
     users: BTreeMap<u32, String>,
@@ -259,7 +271,7 @@ impl Peer {
         };
         let client = ClientConfig {
             server: options.server.clone(),
-            identity,
+            identity: identity.clone(),
             credentials: Credentials {
                 username: name.clone(),
                 password: std::env::var("BRMBLE_PASSWORD").ok(),
@@ -282,9 +294,13 @@ impl Peer {
         } = Call::start(backend, client, config)?;
         Ok(Self {
             name,
+            host: options.server.host.clone(),
             call,
             events,
             texts,
+            chat: None,
+            identity,
+            has_chat: !options.check,
             devices,
             users: BTreeMap::new(),
             channels: BTreeMap::new(),
@@ -329,8 +345,21 @@ impl Peer {
                 println!("{text}");
             }
         }
+        if let Some(chat) = &mut self.chat {
+            for text in chat.look(&self.call, &self.channels) {
+                println!("{text}");
+            }
+        }
+        if self.chat.as_ref().is_some_and(Written::is_over) {
+            self.chat = self.chat.take().and_then(Written::again).transpose()?;
+            if self.chat.is_none() {
+                println!("the chat stops until the next connection");
+            }
+        }
         while let Some(text) = self.texts.try_recv() {
-            if aloud {
+            let chat = self.chat.as_ref();
+            let is_twice = chat.is_some_and(|chat| chat.shows(&text));
+            if aloud && !is_twice {
                 println!("{}", written(&text));
             }
         }
@@ -396,6 +425,10 @@ impl Peer {
                     (reason, _) => format!("{reason:?}"),
                 };
                 let why = clean(&why);
+                // Whoever answers next says again where the chat is. Nothing of this one goes there.
+                for text in self.chat.take().map(Written::lose).unwrap_or_default() {
+                    println!("{text}");
+                }
                 if retry_at.is_none() {
                     return Err(format!("the connection ended: {why}").into());
                 }
@@ -428,6 +461,7 @@ impl Peer {
                 return Ok(None);
             }
             Event::Welcome(html) => {
+                self.find_chat(&html)?;
                 format!("the server says: {}", clean(&text::from_html(&html).text))
             }
             Event::TextSent(_) => "your text left".into(),
@@ -440,12 +474,24 @@ impl Peer {
         }))
     }
 
-    /// To everybody in our channel.
-    fn say(&self, text: &str) -> Result<(), Error> {
+    fn find_chat(&mut self, welcome: &str) -> Result<(), Error> {
+        if self.has_chat && self.chat.is_none() {
+            let found = Written::start(welcome, &self.host, &self.identity, &self.name);
+            self.chat = found.transpose()?;
+        }
+        Ok(())
+    }
+
+    /// To everybody in our channel. The chat of the server tells it to plain Mumble users too.
+    fn say(&mut self, text: &str) -> Result<(), Error> {
         let snapshot = self.call.snapshot();
         let own = snapshot.own_session;
         let user = own.and_then(|session| snapshot.users.get(&session));
         let channel = user.ok_or("not connected")?.channel;
+        if let Some(chat) = self.chat.as_mut().filter(|_| Written::is_for(channel)) {
+            chat.say(channel, text);
+            return Ok(());
+        }
         self.call
             .send_text(TextTarget::Channel(channel), text.into());
         Ok(())
@@ -737,7 +783,7 @@ fn commands() -> Receiver<String> {
     lines
 }
 
-fn obey(line: &str, me: &Peer, keys: &mut Keys) -> Result<Then, Error> {
+fn obey(line: &str, me: &mut Peer, keys: &mut Keys) -> Result<Then, Error> {
     let line = line.trim();
     let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
     let rest = rest.trim();
@@ -773,6 +819,15 @@ fn obey(line: &str, me: &Peer, keys: &mut Keys) -> Result<Then, Error> {
         }
         "join" => me.join(rest)?,
         "say" => me.say(rest)?,
+        "older" => {
+            let chat = me.chat.as_ref();
+            chat.ok_or("this server has no chat of its own")?.older();
+        }
+        "again" => {
+            let chat = me.chat.as_mut();
+            chat.ok_or("this server has no chat of its own")?
+                .say_again()?;
+        }
         "volume" => arrived(call.set_volume(rest.parse()?))?,
         "level" => {
             let (name, volume) = rest.rsplit_once(' ').ok_or("level NAME N")?;
