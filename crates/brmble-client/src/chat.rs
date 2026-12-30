@@ -490,8 +490,8 @@ impl Worker {
         match news {
             SocketNews::Open => {
                 self.is_live = true;
-                // What changed while it was away, nobody told us.
-                self.core.ask_access();
+                // What changed while it was away, nobody told us. At the start the history is on its way now.
+                self.core.check_access();
             }
             SocketNews::Text(text) => self.core.on_push(&text),
             SocketNews::Closed => self.is_live = false,

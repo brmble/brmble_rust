@@ -368,6 +368,10 @@ struct World {
     sent: BTreeMap<SendId, Origin>,
     stored: Vec<SendId>,
     said: u8,
+    /// The rights are asked, and what is on its way goes on.
+    checks: bool,
+    /// News that came meanwhile. The next question for news tells whether the chat took them.
+    early: Vec<(Request, Value)>,
     /// What a window shows that only looks again when it is told that something changed.
     window: Vec<(Vec<String>, usize)>,
 }
@@ -394,6 +398,8 @@ impl World {
             sent: BTreeMap::new(),
             stored: Vec::new(),
             said: 0,
+            checks: false,
+            early: Vec::new(),
             window: vec![(Vec::new(), 0); TALKS],
         }
     }
@@ -408,6 +414,8 @@ impl World {
         self.heard.clear();
         self.sent.clear();
         self.stored.clear();
+        self.early.clear();
+        self.checks = false;
         self.window = vec![(Vec::new(), 0); TALKS];
         self.server.is_stuck = false;
     }
@@ -423,7 +431,18 @@ impl World {
         self.void_reading();
     }
 
+    /// The WebSocket is there, for the first time or again.
+    fn check_access(&mut self) {
+        self.chat.check_access();
+        for asked in &mut self.asked {
+            asked.is_void |= matches!(asked.request, Request::Access { .. });
+        }
+        self.checks = true;
+    }
+
     fn void_reading(&mut self) {
+        self.checks = false;
+        self.early.clear();
         for asked in &mut self.asked {
             asked.is_void |= matches!(
                 asked.request,
@@ -444,7 +463,7 @@ impl World {
         };
         let rooms = self.known.map(|(_, rooms)| rooms);
         match &request {
-            Request::Access { .. } => self.void_reading(),
+            Request::Access { .. } => self.checks = true,
             Request::Read { event, .. } => {
                 let (room, event) = numbers(event);
                 let heard = self.heard.get(&room);
@@ -453,7 +472,11 @@ impl World {
                     "it sends {event}, and heard of {heard:?}"
                 );
             }
-            Request::Sync { rooms: asked, .. } => {
+            Request::Sync {
+                rooms: asked,
+                since,
+                ..
+            } => {
                 let shown = (0..TALKS)
                     .filter(|talk| self.is_shown(*talk))
                     .map(|talk| name(rooms.unwrap()[talk]));
@@ -461,6 +484,15 @@ impl World {
                     asked.iter().cloned().collect::<BTreeSet<_>>(),
                     shown.collect()
                 );
+                self.checks = false;
+                for asked in &mut self.asked {
+                    asked.is_void |= matches!(asked.request, Request::Sync { .. });
+                }
+                for (early, answer) in std::mem::take(&mut self.early) {
+                    if since.as_deref() == answer["next_batch"].as_str() {
+                        self.hears(&early, 200, &answer);
+                    }
+                }
             }
             Request::Page { .. } => {
                 let asks = |asked: &Asked| {
@@ -513,7 +545,10 @@ impl World {
         }
         let asked = self.asked.remove(which);
         let (status, answer) = asked.answer.unwrap();
-        if !asked.is_void {
+        if asked.is_void {
+        } else if self.checks && status == 200 && matches!(asked.request, Request::Sync { .. }) {
+            self.early.push((asked.request, answer.clone()));
+        } else {
             self.hears(&asked.request, status, &answer);
         }
         let before: Vec<_> = (0..TALKS).map(|talk| self.seen(talk)).collect();
@@ -854,6 +889,8 @@ enum Step {
     Refuse(usize, u16),
     Tick(u64),
     Allow(usize, bool),
+    /// The rights change and nobody says so, and then the chat looks by itself, or it only looks.
+    Check(Option<(usize, bool)>),
     /// The old token is worth nothing from now on, and the new one can be of the other account.
     NewToken(usize),
     NewRoom(usize),
@@ -884,6 +921,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => (0..3usize, prop_oneof![Just(429u16), Just(500), Just(502)]).prop_map(|(which, status)| Step::Refuse(which, status)),
         4 => (0..70u64).prop_map(Step::Tick),
         1 => (0..2usize, any::<bool>()).prop_map(|(talk, allowed)| Step::Allow(talk, allowed)),
+        2 => prop::option::of((0..2usize, any::<bool>())).prop_map(Step::Check),
         1 => (0..2usize).prop_map(Step::NewToken),
         1 => talk.prop_map(Step::NewRoom),
         1 => Just(Step::SwapRooms),
@@ -947,6 +985,12 @@ impl World {
             Step::Allow(talk, allowed) => {
                 self.server.allowed[talk] = allowed;
                 self.ask_access();
+            }
+            Step::Check(change) => {
+                if let Some((talk, allowed)) = change {
+                    self.server.allowed[talk] = allowed;
+                }
+                self.check_access();
             }
             Step::NewToken(account) => self.server.tokens.push(account),
             Step::NewRoom(talk) => self.new_room(talk),
@@ -1426,6 +1470,91 @@ fn far_behind(world: &mut World) {
     for _ in 0..30 {
         world.server.writes(ROOM, THEM);
     }
+}
+
+/// Up to the question for the history, with a few messages in each channel.
+fn asks_for_history() -> (World, usize) {
+    let mut world = World::new();
+    for talk in 0..TALKS {
+        world.server.writes(talk, THEM);
+    }
+    for _ in 0..2 {
+        assert!(world.ask());
+        world.comes_back(0);
+    }
+    all_asked(&mut world);
+    let is_whole = |request: &Request| matches!(request, Request::Sync { since: None, .. });
+    let sync = find(&world, is_whole).expect("the history");
+    world.check_access();
+    (world, sync)
+}
+
+/// The WebSocket opens just then, and the rights are asked once more.
+#[test]
+fn the_history_is_asked_for_once_at_the_start() {
+    for comes_first in [true, false] {
+        let (mut world, sync) = asks_for_history();
+        if comes_first {
+            world.comes_back(sync);
+            assert!(world.seen(ROOM).0.is_empty(), "the rights are not known");
+        }
+        all_asked(&mut world);
+        let rights = find(&world, |request| matches!(request, Request::Access { .. })).unwrap();
+        world.comes_back(rights);
+        all_asked(&mut world);
+        if !comes_first {
+            world.comes_back(sync);
+            all_asked(&mut world);
+        }
+        assert_eq!(world.seen(ROOM).0.len(), 1);
+        let is_whole = |request: &Request| matches!(request, Request::Sync { since: None, .. });
+        assert!(find(&world, is_whole).is_none(), "a second time");
+        world.rests();
+        world.is_right();
+    }
+}
+
+/// It is on its way, or it came already. Nothing of the channel is ever there.
+#[test]
+fn a_history_with_a_channel_that_we_may_not_read_any_more_is_thrown_away() {
+    for comes_first in [true, false] {
+        let (mut world, sync) = asks_for_history();
+        world.reaches_the_server(sync);
+        world.server.allowed[ROOM] = false;
+        if comes_first {
+            world.comes_back(sync);
+        }
+        all_asked(&mut world);
+        let rights = find(&world, |request| matches!(request, Request::Access { .. })).unwrap();
+        world.comes_back(rights);
+        all_asked(&mut world);
+        let is_whole = |request: &Request| matches!(request, Request::Sync { since: None, rooms, .. } if rooms.len() == TALKS - 1);
+        assert!(find(&world, is_whole).is_some());
+        if !comes_first {
+            world.comes_back(sync);
+        }
+        assert_eq!(world.seen(ROOM).0.len() + world.seen(1).0.len(), 0);
+        world.rests();
+        world.is_right();
+        assert!(!world.is_shown(ROOM));
+        assert_eq!(world.seen(1).0.len(), 1);
+    }
+}
+
+/// Something did change: what came in the meantime is not for us.
+#[test]
+fn a_change_while_the_rights_are_checked_throws_away_what_came() {
+    let (mut world, sync) = asks_for_history();
+    world.comes_back(sync);
+    world.server.allowed[ROOM] = false;
+    world.ask_access();
+    world.server.allowed[ROOM] = true;
+    all_asked(&mut world);
+    let rights = find(&world, |request| matches!(request, Request::Access { .. })).unwrap();
+    world.comes_back(rights);
+    all_asked(&mut world);
+    let is_whole = |request: &Request| matches!(request, Request::Sync { since: None, .. });
+    assert!(find(&world, is_whole).is_some());
 }
 
 #[test]
