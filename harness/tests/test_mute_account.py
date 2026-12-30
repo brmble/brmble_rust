@@ -8,7 +8,7 @@ from made_up import PATH, UNMUTE, heard, key, mute, recording, sent, voices
 
 from brmble_harness import mute_account, mute_rig, opus
 from brmble_harness.mute import BITRATE, Click, judge
-from brmble_harness.packets import FRAME, Utterance, _likeness, earliest, explain
+from brmble_harness.packets import FORMATS, FRAME, Utterance, _changed, _likeness, earliest, explain, utterances
 from brmble_harness.signals import SR, db
 
 NOTHING = {"mute_after_the_command": [], "from_key_up_to_silent": []}
@@ -265,6 +265,39 @@ def test_another_start_that_was_closed(monkeypatch, strict):
     assert found["near"] == (found["another_start"] if strict else [])
     assert ("counted above as unknown" in (text := mute_account.markdown(whole))) == strict
     assert ("which counts as good" in text) != strict and "- made up, another_start: " in text
+
+
+@pytest.mark.parametrize("route", ["udp", "tunnel"])
+def test_a_changed_bit_in_a_recording_through_the_tunnel_is_unknown(route):
+    """Nothing is encrypted for UDP there, so nothing can have changed it."""
+    mic = voices(8)
+    mic[round((UNMUTE - 0.01) * SR) : round((UNMUTE + 0.045) * SR)] = 0
+    r = mute(mic=mic)
+    rows, packets = [], [bytes(packet) for packet in r.utterances[1].packets]
+    for n, packet in enumerate(packets):
+        about = {"sequence": n, "session": 1, "last": n == len(packets) - 1}
+        packet = _changed(packet, *FORMATS["new"][0](*about.values(), len(packet)))
+        rows.append(about | {"name": "A", "udp": False, "at_us": 10_000 * n, "opus": packet.hex()})
+    [came] = utterances(rows, route)
+    assert came.packets[0] != packets[0] and list(came.packets[10:]) == packets[10:]
+    came.came, came.sent = r.utterances[1].came, r.utterances[1].sent
+    r.utterances[1] = came
+    whole, found = account(r)
+    assert whole["status"] == ("good" if route == "udp" else "unknown") and not whole["from_closed"]
+    assert found["how"].get("unknown", 0) > 0 or route == "udp"
+
+
+def test_the_route_of_a_recording_reaches_its_packets(tmp_path, monkeypatch):
+    seen = []
+    (tmp_path / "talker.log").write_text("")
+    (tmp_path / "run.json").write_text(json.dumps({"route": "tunnel"}))
+    monkeypatch.setattr(mute_rig.sf, "read", lambda *_, **how: (np.ones((SR, 3)), SR))
+    monkeypatch.setattr(mute_rig, "find_clicks", lambda x: [])
+    monkeypatch.setattr(mute_rig, "packets", lambda out: {})
+    monkeypatch.setattr(mute_rig, "utterances", lambda received, route: seen.append(route) or [])
+    mute_rig.read(tmp_path)
+    mute_rig.read(tmp_path, "udp")
+    assert seen == ["tunnel", "udp"]
 
 
 def leaves(count, **last):

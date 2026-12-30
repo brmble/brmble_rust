@@ -19,15 +19,15 @@ def scene(tmp_path, monkeypatch):
     """scene(said, change): one utterance from 1.0 to 1.3 s, as examples/sent.rs writes it down. `said` is the second
     at which it says that the sound begins, and `change` gets the packets. One in so many utterances is `broken` off."""
 
-    def make(said=1.0, change=lambda packets: packets, route="tunnel 0 1", broken=10**9):
+    def make(said=1.0, change=lambda packets: packets, route="tunnel 0 1", broken=10**9, ended=True):
         monkeypatch.setattr(mute_starts, "BROKEN", broken)
         mic = np.float32(voices(2))
         mic.astype("<f4").tofile(tmp_path / f"{SCENE['scene']}.f32")
         packets = change(sent(mic, [(1.0, 1.3)]))
-        lines = [
-            f"{SR + (n + 1) * FRAME} {n} {int(n == len(packets) - 1)} {round(said * SR) + n * FRAME} {packet.hex()}\n"
-            for n, packet in enumerate(packets)
-        ]
+        lines = []
+        for n, packet in enumerate(packets):
+            last = int(ended and n == len(packets) - 1)
+            lines.append(f"{SR + (n + 1) * FRAME} {n} {last} {round(said * SR) + n * FRAME} {packet.hex()}\n")
         (tmp_path / f"{SCENE['scene']}.sent").write_text("".join(lines))
         (tmp_path / f"{SCENE['scene']}.plan").write_text(f"{route}\n")
         return mute_starts.summary([SCENE], mute_starts.search(str(tmp_path / SCENE["scene"])))
@@ -160,6 +160,32 @@ def test_a_scene_that_breaks_off_is_compared_up_to_its_last_packet(scene, monkey
     assert r["status"] == "all found" and r["all"]["packets"] == 5
     assert r["groups"]["broken off, as if the talker left"]["utterances"] == 1
     assert len(scene(said=1.001, broken=1)["wrong"][0]["wrong_packets"]) == 5
+
+
+def test_an_utterance_that_the_end_of_the_scene_cuts_off_has_no_end(scene):
+    """The program never said that its last packet is the last one, so the place of that one is known and compared."""
+    r = scene(ended=False)
+    assert r["status"] == "all found" and not r["rows"][0]["ended"] and r["all"]["packets"] == 30
+    assert r["groups"]["cut off by the end of the scene"]["utterances"] == 1
+    assert len(scene(said=1.001, ended=False)["wrong"][0]["wrong_packets"]) == 30
+    assert len(scene(said=1.001)["wrong"][0]["wrong_packets"]) == 29
+    assert scene()["groups"]["cut off by the end of the scene"]["utterances"] == 0
+
+
+@pytest.mark.parametrize("broken", [1, 10**9])
+def test_a_single_packet_without_an_end_is_like_every_other_one(scene, broken):
+    """It cannot be broken off any earlier, and its place is compared as well."""
+    r = scene(change=lambda packets: packets[:1], ended=False, broken=broken)
+    assert r["status"] == "all found" and r["all"]["packets"] == 1 and not r["rows"][0]["ended"]
+    r = scene(said=1.001, change=lambda packets: packets[:1], ended=False, broken=broken)
+    assert len(r["wrong"][0]["wrong_packets"]) == 1
+
+
+def test_an_utterance_that_the_scene_cuts_off_can_break_off_earlier(scene, monkeypatch):
+    monkeypatch.setattr(mute_starts, "LEFT", (5,))
+    r = scene(ended=False, broken=1)
+    assert r["all"]["packets"] == 5 and r["groups"]["broken off, as if the talker left"]["utterances"] == 1
+    assert r["groups"]["cut off by the end of the scene"]["utterances"] == 0
 
 
 def test_only_the_bit_of_this_very_packet_is_forgiven(scene):

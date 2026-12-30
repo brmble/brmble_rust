@@ -447,12 +447,12 @@ A verdict needs new recordings, and an account that is ready before them. So wha
 
 **What the account does now:**
 
-- **It calculates the one bit of each packet,** from the number, the session, the length and "this is the last one" of that very packet, for the way to the server and, if the listener got it by UDP, for the way from there. Nothing else is forgiven: not another bit, and not the bit of a packet with another number. The recordings do not say in which format a packet went, so there is one such bit for the format of Mumble 1.5 and one for the format of before. `crates/brmble-testkit/tests/headers.txt` has what the program really writes before and after the sound, for numbers and sessions of every size. A test in Rust fails if the program writes something else, and one in Python if the account does not know it. What the official server writes in the new format is written down from its source (*read*).
+- **It calculates the one bit of each packet,** from the number, the session, the length and "this is the last one" of that very packet, for the way to the server and, if the listener got it by UDP, for the way from there. Nothing else is forgiven: not another bit, not the bit of a packet with another number, and **no bit at all in a recording through the tunnel**, because nothing is encrypted for UDP there. The route is the one that the recording was made for, and a recording through the tunnel in which any speech went by UDP is not valid. By UDP the program can send its first packets through the tunnel, so there a packet of silence may also have no changed bit. The recordings do not say in which format a packet went, so there is one such bit for the format of Mumble 1.5 and one for the format of before. `crates/brmble-testkit/tests/headers.txt` has what the program really writes before and after the sound, for numbers and sessions of every size. A test in Rust fails if the program writes something else, and one in Python if the account does not know it. What the official server writes in the new format is written down from its source (*read*).
 - **An utterance that nobody ended has a last packet like all others:** full, and with a cut before it if there is one.
 
 | A packet is | if |
 |---|---|
-| **explained** | every bit is what the encoder makes of the microphone from where the packet before it ended, with at most 12 ms left out. Or all but the one bit above, in a packet of digital silence |
+| **explained** | every bit is what the encoder makes of the microphone from where the packet before it ended, with at most 12 ms left out. Or all but the one bit above, in a packet of digital silence in a recording by UDP |
 | **found**, which is red | it left while closed, or has sound from such a time, however soft |
 | **unknown** | anything else, and one right after an unknown one |
 
@@ -470,8 +470,9 @@ The rule is [the one of the owner](#the-rule-about-a-wrong-place): 360 scenes, s
 
 - **Two thirds of the scenes go through the encryption,** half of those in each format, to the server and on to the listener. The program writes the packets, and for the new format a copy of the order of the official server passes them on. The numbers go over 128, 16,384 and 2,097,152, where they get a byte more, and the sessions have one byte or two. The account gets the number and the session, as in a recording, and not where the bit is.
 - **One in four utterances breaks off,** after 1 to 60 packets. Most of that is early, where the program leaves something out.
+- **An utterance that is not over when the scene ends has no end,** because the program never said so. The place of its last packet is known, so it is compared as every other one. If it has only one packet, that one is explained and compared in the same way, and nothing can break off it. If that is missed, the proof fails. The older proofs took such an utterance for one that ended, and never asked where its last packet is from. So in 88 of their 1,440 scenes one packet was explained and its place was not compared: 23 with seeds 201 to 206, 25 with 211 to 216, 19 with 217 to 222 and 21 with 223 to 228 (*measured*, from the same scenes made again, without a new search). None of those utterances had only one packet, the shortest had 24.
 
-The report counts the utterances with a changed bit, those that broke off, and those with something left out right before their last packet. If one of these counts is 0, the proof says nothing about it.
+The report counts the utterances with a changed bit, those that broke off, those that the end of a scene cut off, and those with something left out right before such a last packet. If one of these counts is 0, the proof says nothing about it.
 
 **It has not been run yet.**
 

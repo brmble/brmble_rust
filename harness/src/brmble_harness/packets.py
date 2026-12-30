@@ -114,22 +114,23 @@ class Came(bytes):
     """A packet as it came, and `made`: what else it can have been when it was made.
 
     The number of a packet, its session and whether it is the last one say what is before and after it, and that says
-    which bit the encryption changes. So nothing is forgiven but that very bit, in each format one. It can change on the
-    way to the server and, `by_udp`, on the way to the listener as well."""
+    which bit the encryption changes. So nothing is forgiven but that very bit, in each format one. `hops` is how many
+    of the two ways can have been by UDP: 0 for a recording through the tunnel, where no bit changes at all, 1 for the
+    way to the server, and 2 if the listener got the packet by UDP as well."""
 
     made: tuple = ()
 
     @classmethod
-    def as_it_is(cls, packet, number, session, last, by_udp):
+    def as_it_is(cls, packet, number, session, last, hops):
         came = cls(packet)
         if BLOCK * b"\0" in packet.replace(b"\1", b"\0"):
-            came.made = tuple(cls._before(packet, number, session, last, by_udp))
+            came.made = tuple(cls._before(packet, number, session, last, hops))
         return came
 
     @staticmethod
-    def _before(packet, number, session, last, by_udp):
+    def _before(packet, number, session, last, hops):
         for ways in FORMATS.values():
-            headers = [way(number, session, last, len(packet)) for way in ways[: 1 + by_udp]]
+            headers = [way(number, session, last, len(packet)) for way in ways[:hops]]
             # The bits that can have gone over: back to zero, and then forward again to see that it gives this packet.
             ones = {at for at in range(len(packet)) if packet[at] == 1}
             ones &= {((header + len(packet) + end - 1) // 16 - 1) * 16 - header for header, end in headers}
@@ -138,11 +139,11 @@ class Came(bytes):
                 for at in some:
                     made[at] = 0
                 made = bytes(made)
-                for hops in (headers[:1], headers[1:], headers):
+                for encrypted in (headers[:1], headers[1:], headers):
                     on = made
-                    for header, end in hops:
+                    for header, end in encrypted:
                         on = _changed(on, header, end)
-                    if hops and on == packet:
+                    if encrypted and on == packet:
                         yield made
                         break
 
@@ -233,8 +234,8 @@ class Start:
         return np.concatenate(parts)
 
 
-def utterances(received, name="A"):
-    """The packets of one speaker, from the records of the second listener."""
+def utterances(received, route, name="A"):
+    """The packets of one speaker, from the records of the second listener. `route` is that of the recording."""
     groups, before = [], None
     for packet in received:
         if packet["name"] != name:
@@ -248,7 +249,8 @@ def utterances(received, name="A"):
     for group in groups:
         sent = [None] * (group[-1]["sequence"] - group[0]["sequence"] + 1)
         for packet in group:
-            about = (*(packet[key] for key in ("sequence", "session", "last")), packet.get("udp", False))
+            hops = {"tunnel": 0, "udp": 1 + packet.get("udp", False)}[route]
+            about = *(packet[key] for key in ("sequence", "session", "last")), hops
             sent[packet["sequence"] - group[0]["sequence"]] = Came.as_it_is(bytes.fromhex(packet["opus"]), *about)
         # The last packet can be empty: then it only says that it is the last.
         sent = sent if sent[-1] else sent[:-1]

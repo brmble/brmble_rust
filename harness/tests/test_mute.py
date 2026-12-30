@@ -6,7 +6,7 @@ import pytest
 
 from brmble_harness import opus
 from brmble_harness.mute import BITRATE, LIMITS, ROWS, YOUNG, Event, Recording, find_clicks, judge, summary
-from brmble_harness.packets import FRAME, Utterance, utterances
+from brmble_harness.packets import FRAME, Utterance, is_from, utterances
 from brmble_harness.signals import SR
 
 
@@ -340,9 +340,31 @@ def test_packets_become_utterances():
     # A packet that the network held up says nothing about the others.
     received[0]["at_us"] += 3000
     others = [received[0] | {"name": "B", "sequence": 5}]
-    found = utterances(received[:5] + others + received[5:])
+    found = utterances(received[:5] + others + received[5:], "udp")
     # A lost packet is filled in, and an empty last one has no sound.
     assert [len(u.sound) // FRAME for u in found] == [7, 3]
     assert [u.came for u in found] == pytest.approx([0, 0.4]) and found[0].bitrate == BITRATE
+    assert [u.ended for u in found] == [True, True]
     # Whoever comes back begins anew, also without a last packet.
-    assert len(utterances(received[:3] + [r | {"session": 4} for r in received[3:5]])) == 2
+    assert len(utterances(received[:3] + [r | {"session": 4} for r in received[3:5]], "udp")) == 2
+    left = utterances(received[:3] + [r | {"session": 4} for r in received[3:6]], "udp")
+    assert [u.ended for u in left] == [False, True]
+
+
+@pytest.mark.parametrize(("route", "udp"), [("udp", True), ("udp", False), ("tunnel", True), ("tunnel", False)])
+def test_the_records_say_which_bit_the_encryption_changes(route, udp):
+    """By the tunnel nothing is encrypted with it, so no bit is forgiven. By UDP the way to the listener only counts if
+    that one got the packet by UDP.
+
+    A silent packet with number 0 of session 200 has 7 bytes before the sound to the server, and to the listener 6 and
+    2 after it."""
+    nothing = opus.Coder(BITRATE).step(np.zeros(FRAME, np.float32))
+    to_server, to_listener = 80 - 7, 80 - 6
+    both = to_server, to_listener
+    for places, right in [((to_server,), True), (both, udp), ((to_listener,), udp), ((75,), False)]:
+        changed = bytearray(nothing)
+        for place in places:
+            changed[place] ^= 1
+        about = {"name": "A", "session": 200, "sequence": 0, "last": False, "at_us": 0, "udp": udp}
+        [utterance] = utterances([about | {"opus": changed.hex()}], route)
+        assert is_from(utterance.packets[0], nothing) == (right and route == "udp"), places

@@ -206,9 +206,10 @@ def test_the_bit_that_the_encryption_changes():
         number, session, last, _ = about
         by_tcp = on_its_way(nothing, header)
         by_udp = on_its_way(nothing, header, rows[kind, True, *about])
-        for came, udp in ((by_tcp, False), (by_tcp, True), (by_udp, True), (nothing, True)):
-            assert is_from(Came.as_it_is(came, number, session, bool(last), udp), nothing)
+        for came, hops in ((by_tcp, 1), (by_tcp, 2), (by_udp, 2), (nothing, 2), (nothing, 0)):
+            assert is_from(Came.as_it_is(came, number, session, bool(last), hops), nothing)
             places |= {at for at in range(3, 90) if came[at]}
+            assert came == nothing or not is_from(Came.as_it_is(came, number, session, bool(last), 0), nothing)
         two += sum(by_udp[3:]) == 2
         # Any other bit, and the right one of another packet, is not forgiven.
         right = {on_its_way(nothing, rows[other, False, *about]) for other in ("new", "old")} | {nothing}
@@ -216,7 +217,7 @@ def test_the_bit_that_the_encryption_changes():
             for bit in range(8):
                 other = bytearray(nothing)
                 other[at] ^= 1 << bit
-                other = Came.as_it_is(bytes(other), number, session, bool(last), False)
+                other = Came.as_it_is(bytes(other), number, session, bool(last), 1)
                 assert is_from(other, nothing) == (bytes(other) in right)
     # The places of the format of before, and those of the new one, which the second session had.
     assert {61, 60, 59, 58} | {73, 72, 71} <= places and two
@@ -227,8 +228,8 @@ def test_only_a_packet_of_silence_can_have_changed():
     for at in range(len(sound)):
         other = bytearray(sound)
         other[at] ^= 1
-        assert not is_from(Came.as_it_is(bytes(other), 500, 1, False, True), sound)
-    assert not is_from(None, sound) and is_from(Came.as_it_is(sound, 500, 1, False, True), sound)
+        assert not is_from(Came.as_it_is(bytes(other), 500, 1, False, 2), sound)
+    assert not is_from(None, sound) and is_from(Came.as_it_is(sound, 500, 1, False, 2), sound)
 
 
 @pytest.mark.parametrize("kind", ["new", "old"])
@@ -243,12 +244,12 @@ def test_an_utterance_that_begins_with_changed_packets(kind):
         about = 126 + n, 1, n == len(packets) - 1
         changed = on_its_way(packet, *(way(*about, len(packet)) for way in FORMATS[kind]))
         assert (changed != packet) == (packet == nothing)
-        came.append(Came.as_it_is(changed, *about, True))
+        came.append(Came.as_it_is(changed, *about, 2))
     utterance = Utterance(came, 1.0, sent=SR + FRAME)
     start = explain(utterance, mic, 0)
     assert start.same == len(packets) and start.end
     # The same packets under other numbers are not explained.
-    moved = [Came.as_it_is(bytes(packet), 16_500 + n, 1, False, True) for n, packet in enumerate(came)]
+    moved = [Came.as_it_is(bytes(packet), 16_500 + n, 1, False, 2) for n, packet in enumerate(came)]
     start = explain(Utterance(moved, 1.0, sent=SR + FRAME), mic, 0)
     assert start is None or start.same < len(packets)
 

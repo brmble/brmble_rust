@@ -24,7 +24,7 @@ Two things are planted, because the account did not know them once and nothing n
   two thirds of the scenes go through that encryption, to the server and on to the listener, in both formats, with
   numbers of one to four bytes and sessions of one and two.
 - **An utterance that breaks off,** because the talker leaves. Its last packet is like all others then. One in four
-  loses what comes after one of its packets.
+  loses what comes after one of its packets. An utterance that is not over when the scene is has no end either.
 """
 
 import json
@@ -147,20 +147,23 @@ def sent(base):
     for line in Path(f"{base}.sent").read_text().splitlines():
         left, number, last, recorded, packet = line.split()
         packet = bytes.fromhex(packet)
-        if route != "tunnel":
-            packet = Came.as_it_is(packet, int(number), int(session), last == "1", by_udp=True)
+        packet = Came.as_it_is(packet, int(number), int(session), last == "1", hops=0 if route == "tunnel" else 2)
         groups[-1].append((int(left) + SR, int(recorded) + SR, packet))
+        over = last == "1"
         if last == "1":
             groups.append([])
     found = []
-    for group in filter(None, groups):
-        ended = len(group) == 1 or breaks.randrange(BROKEN) > 0
-        if not ended:
+    groups = [group for group in groups if group]
+    for group in groups:
+        # Only the program says that an utterance is over. The scene can be over before that.
+        ended = over or group is not groups[-1]
+        # A single packet has nothing that can come off.
+        if broken := len(group) > 1 and breaks.randrange(BROKEN) == 0:
             group = group[: min(breaks.choice(LEFT), len(group) - 1)]
-        utterance = Utterance([packet for *_, packet in group], group[0][0] / SR, ended=ended)
+        utterance = Utterance([packet for *_, packet in group], group[0][0] / SR, ended=ended and not broken)
         # In a recording nobody knows it better than this.
         utterance.sent = group[0][0] + dice.randint(-300, 600)
-        found.append((utterance, [place for _, place, _ in group]))
+        found.append((utterance, [place for _, place, _ in group], broken))
     return mic, found
 
 
@@ -213,7 +216,7 @@ def same_input(trace, n, places, mic):
 def search(base):
     """One row for each utterance of a scene."""
     (mic, found), rows = sent(base), []
-    for number, (utterance, places) in enumerate(found):
+    for number, (utterance, places, broken) in enumerate(found):
         began = time.perf_counter()
         trace = mute_account.Trace(utterance, mic)
         pieces = trace.run()
@@ -241,6 +244,7 @@ def search(base):
                 "number": number,
                 "packets": len(pieces),
                 "ended": utterance.ended,
+                "broken": broken,
                 "bits": sum(bool(getattr(packet, "made", ())) for packet in utterance.packets),
                 "missed": len(missed),
                 "wrong": other["wrong"],
@@ -297,8 +301,9 @@ def summary(scenes, rows, empty=()):
         "by UDP, in the format of Mumble 1.5": [r for r in rows if about[r["scene"]]["udp"] == "new"],
         "by UDP, in the format of before": [r for r in rows if about[r["scene"]]["udp"] == "old"],
         "with a bit that the encryption changed": [r for r in rows if r["bits"]],
-        "broken off, as if the talker left": [r for r in rows if not r["ended"]],
-        "of those, with something left out before the last packet": [r for r in rows if r["cut_at_the_end"]],
+        "broken off, as if the talker left": [r for r in rows if r["broken"]],
+        "cut off by the end of the scene": [r for r in rows if not (r["ended"] or r["broken"])],
+        "one of these two, with something left out before the last packet": [r for r in rows if r["cut_at_the_end"]],
         "one packet": [r for r in rows if r["packets"] == 1],
         "two to four packets": [r for r in rows if 1 < r["packets"] < 5],
         "a first packet without any sound": [r for r in rows if r["level_db"] <= -115],
