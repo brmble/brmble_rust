@@ -11,6 +11,7 @@ import json
 import os
 import struct
 import tarfile
+import time
 import urllib.request
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -39,11 +40,12 @@ def vctk(name="vctk-subset.json"):
 
 FALSE_ALARMS = "vctk-false-alarms.json"  # only `false-alarms` needs these files
 REHEARSAL = "vctk-rehearsal.json"
+SLR83 = "slr83.json"  # another collection: the next rehearsals, and speakers to check it with
 
 
 @functools.cache
 def _splits():
-    return vctk()["splits"] | vctk(REHEARSAL)["splits"] | vctk(FALSE_ALARMS)["splits"]
+    return vctk()["splits"] | vctk(REHEARSAL)["splits"] | vctk(FALSE_ALARMS)["splits"] | vctk(SLR83)["splits"]
 
 
 @functools.cache
@@ -71,22 +73,26 @@ def fetch_zip_member(url, name, offset, size):
     return zlib.decompressobj(-15).decompress(raw[start : start + size])
 
 
-def _vctk_path(name):
-    return data_dir() / "vctk" / name
+def _path(entry):
+    return data_dir() / ("slr83" if "archive" in entry else "vctk") / entry["name"]
 
 
 def _fetch_vctk(entry):
-    path = _vctk_path(entry["name"])
+    path = _path(entry)
     if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == entry["sha256"]:
         return 0
-    member = f"wav48_silence_trimmed/{entry['name'].split('_')[0]}/{entry['name']}"
-    for attempt in range(3):
+    if "archive" in entry:  # the list leaves out the first underscore of the name there
+        url, member = f"{vctk(SLR83)['url']}/{entry['archive']}.zip", f"{entry['name'][:3]}_{entry['name'][3:]}"
+    else:
+        url, member = vctk()["url"], f"wav48_silence_trimmed/{entry['name'].split('_')[0]}/{entry['name']}"
+    for rest in (1, 5, 20, 60, 180, None):
         try:
-            data = fetch_zip_member(vctk()["url"], member, entry["offset"], entry["size"])
+            data = fetch_zip_member(url, member, entry["offset"], entry["size"])
             break
         except OSError:
-            if attempt == 2:
+            if rest is None:
                 raise
+            time.sleep(rest)
     if hashlib.sha256(data).hexdigest() != entry["sha256"]:
         raise CorpusError(f"checksum of {entry['name']} does not match the manifest")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,11 +100,19 @@ def _fetch_vctk(entry):
     return len(data)
 
 
-def fetch_vctk(false_alarms=False):
-    names = [s for s in _splits() if s != "false_alarms" or false_alarms]
+def _wanted(false_alarms, also):
+    """The splits that are needed: the count and SLR83 only for who asks, because their speech is large."""
+    apart = {"false_alarms": false_alarms} | dict.fromkeys(vctk(SLR83)["splits"], False)
+    return [s for s in _splits() if s in also or apart.get(s, True)]
+
+
+def fetch_vctk(false_alarms=False, slr83=False):
+    names = _wanted(false_alarms, vctk(SLR83)["splits"] if slr83 else ())
     files = [e for split in names for e in _splits()[split]]
     with ThreadPoolExecutor(8) as pool:
-        got = sum(pool.map(_fetch_vctk, files))
+        got = sum(pool.map(_fetch_vctk, [e for e in files if "archive" not in e]))
+    # That server refuses when it is asked for much at once.
+    got += sum(_fetch_vctk(e) for e in files if "archive" in e)
     return {"files": len(files), "downloaded_mb": round(got / 1e6, 1)}
 
 
@@ -128,16 +142,17 @@ def _sha(path):
 
 
 @functools.cache
-def verify(false_alarms=False):
-    """Check every file against the manifests. Cached per process; takes about a second."""
-    names = [s for s in _splits() if s != "false_alarms" or false_alarms]
-    entries = [(_vctk_path(e["name"]), e) for s in names for e in _splits()[s]]
+def verify(false_alarms=False, also=()):
+    """Check every file against the manifests. Cached per process, takes about a second. `also`: splits of SLR83."""
+    names = _wanted(false_alarms, also)
+    entries = [(_path(e), e) for s in names for e in _splits()[s]]
     entries += [(data_dir() / "plc-challenge" / e["name"], e) for s in plc_challenge()["splits"].values() for e in s]
     with ThreadPoolExecutor(8) as pool:
         hashes = list(pool.map(lambda pe: _sha(pe[0]), entries))
     bad = [e["name"] for h, (_, e) in zip(hashes, entries, strict=True) if h != e["sha256"]]
     if bad:
         how = "harness fetch --false-alarms" if false_alarms else "harness fetch"
+        how += " --slr83" if set(also) & set(vctk(SLR83)["splits"]) else ""
         raise CorpusError(f"{len(bad)} speech files missing or changed, first {bad[0]}. Run: {how}")
     return len(entries)
 
@@ -147,7 +162,7 @@ def load_vctk(entry):
     from . import closed
 
     closed.may_be_heard([entry["name"]])
-    x, sr = sf.read(_vctk_path(entry["name"]), dtype="float64")
+    x, sr = sf.read(_path(entry), dtype="float64")
     if sr != SR or x.ndim != 1:
         raise CorpusError(f"{entry['name']} is not 48 kHz mono")
     return x

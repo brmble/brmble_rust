@@ -1,10 +1,10 @@
 """`harness proof`: the one run that proves the self-test, on speakers that were never used before. And `harness
-rehearsal`, the same on ten other speakers, which says beforehand whether the proof has a fair chance.
+rehearsal`, the same on other speakers, which says beforehand whether the proof has a fair chance.
 
-config/proof.json holds the plan, written before anybody saw a result, and the log of every attempt. The rehearsal has
-config/rehearsal.json. The commands take no options. The start of an attempt is written before the first recording, and
-the verdict before any result is shown. A verdict is final, good or bad. Only an attempt that the machine spoilt may be
-followed by another.
+config/proof.json holds the plan, written before anybody saw a result, and the log of every attempt. Every rehearsal has
+such a file too, and `next_rehearsal` says whose turn it is. The commands take no options. The start of an attempt is
+written before the first recording, and the verdict before any result is shown. A verdict is final, good or bad. Only an
+attempt that the machine spoilt may be followed by another.
 
 The proof comes after a rehearsal, with the same instrument. `harness false-alarms` keeps a log in the same way, in
 config/false-alarms.json. Until there is a verdict, `closed` keeps everybody else away from these speakers.
@@ -12,6 +12,7 @@ config/false-alarms.json. Until there is a verdict, `closed` keeps everybody els
 
 import hashlib
 import json
+import re
 import subprocess
 from collections import Counter
 
@@ -22,13 +23,14 @@ OUT = ROOT / "out" / "proof"
 FINAL = ("pass", "fail")
 NO_VERDICT = "no verdict"
 STOPPED = "stopped"  # a count without totals
+COUNT, limits_sha256 = closed.COUNT, closed.limits_sha256
 
 ProofError, ONCE, NOT_PASSED, COUNTED = closed.ProofError, closed.ONCE, closed.NOT_PASSED, closed.COUNTED
 path, declared, verdict, allow = closed.path, closed.declared, closed.verdict, closed.allow
 
 
 def recorded_in(split):
-    return OUT if split == "proof" else OUT.with_name("rehearsal-of-ten")
+    return OUT.with_name({"proof": OUT.name, "rehearsal": "rehearsal-of-ten"}.get(split, split))
 
 
 # --- what is declared ----------------------------------------------------------------------------------
@@ -86,11 +88,6 @@ def speech_sha256(split="proof"):
     return hashlib.sha256(json.dumps([offline, recorded]).encode()).hexdigest()
 
 
-def limits_sha256():
-    """Hash of the content, so line endings and spaces do not matter."""
-    return hashlib.sha256(json.dumps(json.loads(config.PATH.read_text()), sort_keys=True).encode()).hexdigest()
-
-
 def commit():
     """The code that made a report. "-dirty" when files differ from that commit, None outside a repository."""
     try:
@@ -128,20 +125,64 @@ def require_ready(d):
     now, then = plan(split), d["plan"]
     if wrong := sorted(k for k in now.keys() | then.keys() if now.get(k) != then.get(k)):
         raise ProofError(f"{name} declares another plan: {', '.join(wrong)}")
-    if lim["false_alarms"].get("detectors_sha256") != calibrate.detectors_sha256(lim["detectors"]):
-        raise ProofError("the false alarms were counted with other detectors. Run: harness false-alarms")
+    require_count(lim)
     if changed := _changes(split):
         raise ProofError(f"commit these first, so that the code of the {split} is known: {', '.join(changed)}")
     if split == "proof":
         _require_rehearsal(d)
-    corpus.verify()
+    corpus.verify(False, (split,))
     selftest.versions()
     rig.ensure_image()
 
 
+STOP_AFTER = 2  # rehearsals of the new lists that did not pass. Then the owner is asked
+
+
+def next_rehearsal():
+    """The split of the next rehearsal, by the rules of docs/research/03, section 8.4, H, or a ProofError.
+
+    The lists are used in their order. One only opens for an instrument that no rehearsal has judged, that was repaired
+    and reviewed, and after two that did not pass only the owner opens the third.
+    """
+    judged = [(s, a) for s in closed.REHEARSALS if (a := closed.judged(declared(s)))]
+    if passed := [s for s, a in judged if a["result"] == "pass"]:
+        raise ProofError(f"{passed[0]} has passed. What comes next is the proof, when the owner says so")
+    split = next((s for s in closed.NEXT if not verdict(declared(s))), None)
+    if not split:
+        raise ProofError("all three lists are used up. The owner is asked")
+    d, now = declared(split), closed.instrument()
+    if same := [s for s, a in judged if a.get("instrument") == now]:
+        raise ProofError(f"{same[0]} did not pass with this very instrument. Another try with it would only be luck")
+    if missing := [k for k in ("repaired", "reviewed") if not str(d.get(k) or "").strip()]:
+        raise ProofError(f"{path(split).name} does not say what was {' and '.join(missing)} since the last rehearsal")
+    if sum(s in closed.NEXT for s, _ in judged) >= STOP_AFTER and not str(d.get("owner_decision") or "").strip():
+        raise ProofError(
+            f"{STOP_AFTER} rehearsals did not pass, so everything stops here. Only the owner opens the third list: "
+            f"write what he decided, with the date, as owner_decision in {path(split).name}"
+        )
+    _require_check(d, now)
+    return split
+
+
+def _require_check(d, instrument):
+    """The check of the collection was passed with this instrument and the declared limits, or the owner decided."""
+    c, name = declared(closed.CHECK), path(closed.CHECK).name
+    if re.search(r"\b20\d\d-\d\d-\d\d\b", str(c.get("owner_decision") or "")):
+        return
+    last = (c["attempts"] or [{}])[-1]
+    want = {"result": "pass", "instrument": instrument, "limits_sha256": d["collection_limits_sha256"]}
+    failed = [a for a in c["attempts"] if a["result"] != "pass"]
+    if failed or not d["collection_limits_sha256"] or any(last.get(k) != v for k, v in want.items()):
+        raise ProofError(
+            f"{name} has {'a check that failed' if failed else 'no pass with this instrument and these limits'}. "
+            "Run: harness collection --recordings DIR. Only the owner lets a rehearsal go on without a pass: write "
+            f"what he decided, with the date, as owner_decision in {name}"
+        )
+
+
 def _require_rehearsal(d):
-    """The proof can be given once, so first the same instrument has to be good enough on ten other speakers."""
-    a = closed.judged(declared("rehearsal"))
+    """The proof can be given once, so first the same instrument has to be good enough on other speakers."""
+    _, a = closed.rehearsed() or (None, None)
     if not a:
         raise ProofError("the rehearsal comes first: `harness rehearsal`")
     if a["result"] not in ("pass", NOT_PASSED):
@@ -153,6 +194,36 @@ def _require_rehearsal(d):
         )
     if a.get("instrument") != closed.instrument():
         raise ProofError("the instrument was changed after the rehearsal: code, rig, versions or limits")
+
+
+def require_count(lim):
+    """The false alarms were counted with these detectors, all of them, and there are not too many."""
+    first = lim["false_alarms"]
+    counted = lim.get(COUNT) or first
+    if counted.get("detectors_sha256") != calibrate.detectors_sha256(lim["detectors"]):
+        raise ProofError("the false alarms were counted with other detectors. Run: harness false-alarms")
+    want = {(codec, kind) for codec in trials.OFFLINE for kind in first["codecs"].get(codec, {"kinds": ()})["kinds"]}
+    have = {(codec, kind) for codec, x in counted["codecs"].items() for kind in x["kinds"]}
+    if have != want or {codec for codec, _ in want} != set(trials.OFFLINE):
+        raise ProofError("the count of false alarms does not have every codec and every detector of the frozen one")
+    if noisy := noisier(lim):
+        raise ProofError(f"these detectors give more false alarms than the frozen count allows: {', '.join(noisy)}")
+
+
+def noisier(lim):
+    """What is over the frozen limit in the count with the present detectors: ["codec-40k-10ms mismatch: 7, not 6"].
+
+    The gates keep the rates of the first count, `false_alarms`. A later one, with changed detectors, stands beside it,
+    or a detector with more false alarms would give itself more room (docs/research/03, section 8.4, H). The measure is
+    what the count lets a detector have in one hour, by its number of events and by their spread between speakers.
+    """
+    out = []
+    for codec, x in (lim.get(COUNT) or {"codecs": {}})["codecs"].items():
+        for kind, now in x["kinds"].items():
+            most = lim["false_alarms"]["codecs"][codec]["kinds"][kind]["allowed_in_one_hour"]
+            if now["allowed_in_one_hour"] > most:
+                out.append(f"{codec} {kind}: {now['allowed_in_one_hour']}, not {most}")
+    return out
 
 
 # --- the attempt ---------------------------------------------------------------------------------------
@@ -202,7 +273,7 @@ def _run(split):
         r = selftest.run(found, split, None, d["workers"])
         check_result(r, split)
         _require_the_same(a)
-        if split == "rehearsal":
+        if split != "proof":
             r["rehearsal"] = rehearsed(r)
     except rig.SpoiltSession as e:
         a |= {"result": NO_VERDICT}
@@ -212,7 +283,6 @@ def _run(split):
         # No verdict, and not the machine. The attempt stays open and goes on with the same recordings.
         closed.log(d, a, f"stopped, {type(e).__name__}: {e}")
         raise
-    made = sorted((f.parent.name, run["recording_sha256"]) for f, run in found)
     a |= r.get("rehearsal") or {"result": r["status"]}
     a |= {
         "gates": len(r["gates"]),
@@ -222,7 +292,7 @@ def _run(split):
         # In the profiles that are only published. They change no verdict, and nobody may leave them out.
         "failed_elsewhere": [g["id"] for g in r["gates"] if not g["decides"] and g["state"] == "failed"],
         "invalid_runs": sum(s["invalid"] for s in shares.values()),
-        "recordings_sha256": hashlib.sha256(json.dumps(made).encode()).hexdigest(),
+        "recordings_sha256": recordings_sha256(found),
     }
     closed.log(d, a, "ended")
     return r, folder
@@ -241,16 +311,21 @@ def count(reason=None, workers=None):
                 f"{path(COUNTED).name} has {len(d['attempts'])} earlier counts, finished or not. "
                 "Another one needs --reason, and that stays in the file"
             )
-        _require_committed()
+        require_committed()
         corpus.verify(false_alarms=True)
         lim = json.loads(config.PATH.read_text())
+        if not lim.get("false_alarms"):
+            raise ProofError(
+                f"{config.PATH.name} has lost the first count, `false_alarms`. That is the limit of the gates, so this "
+                "count would become its own limit. Put it back"
+            )
         a = {"attempt": len(d["attempts"]) + 1, "result": None, "reason": reason, "log": []}
         a["instrument"] = closed.instrument()
         d["attempts"].append(a)
         closed.log(d, a, f"started with {commit()}")
         try:
             got = report.rounded(calibrate.false_alarms(lim["detectors"], workers))
-            _require_committed()
+            require_committed()
             if closed.instrument() != a["instrument"]:
                 raise ProofError("the harness was changed during the count, so nobody knows whose count this is")
         except BaseException as e:
@@ -259,16 +334,22 @@ def count(reason=None, workers=None):
             raise
         a |= {"result": "counted", **got}
         closed.log(d, a, "ended")
-        config.PATH.write_text(json.dumps(lim | {"false_alarms": got}, indent=1) + "\n", newline="\n")
+        # The first count is the limit of the gates and stays. Every later one is held against it.
+        config.PATH.write_text(json.dumps(lim | {COUNT: got}, indent=1) + "\n", newline="\n")
         return got
 
 
-def _require_committed():
+def require_committed():
     if changed := _changes(COUNTED):
         raise ProofError(f"commit these first, so that it is known what is counted: {', '.join(changed)}")
 
 
 # --- is it complete? ------------------------------------------------------------------------------------
+
+
+def recordings_sha256(found):
+    made = sorted((f.parent.name, run["recording_sha256"]) for f, run in found)
+    return hashlib.sha256(json.dumps(made).encode()).hexdigest()
 
 
 def check_recordings(found, split="proof"):
