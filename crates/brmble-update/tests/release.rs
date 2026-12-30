@@ -8,6 +8,7 @@ use std::process::{Command, Output, Stdio};
 
 use brmble_update::Version;
 use brmble_update::signed::{Key, Refusal, Zip};
+use ring::digest::{SHA256, digest};
 
 const TAG: &str = "v0.1.0-test.15";
 
@@ -47,10 +48,25 @@ impl Folder {
     }
 
     fn write_hash(&self) {
-        let line = format!("sha256sum Brmble-{TAG}.zip > Brmble-{TAG}.zip.sha256");
+        let zip = format!("Brmble-{TAG}.zip");
+        self.write_hash_of("", &zip);
+    }
+
+    fn write_hash_of(&self, folder: &str, name: &str) {
         let mut command = Command::new("bash");
-        command.args(["-c", &line]).current_dir(&self.0);
+        command.args(["-c", &format!("sha256sum {name} > {name}.sha256")]);
+        command.current_dir(self.0.join(folder));
         assert!(command.status().unwrap().success());
+    }
+
+    /// Of the zip that is there now.
+    fn hash(&self) -> String {
+        let zip = fs::read(self.0.join(format!("Brmble-{TAG}.zip"))).unwrap();
+        let hash = digest(&SHA256, &zip);
+        hash.as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 
     fn sign(&self, secret: &str) -> Output {
@@ -64,6 +80,11 @@ impl Folder {
 
     /// What was asked of GitHub, and whether the step went well. GitHub refuses what begins with `refuses`.
     fn publish(&self, refuses: &str) -> (Vec<String>, bool) {
+        self.publish_with(refuses, &self.hash())
+    }
+
+    /// `made_from` is the hash of the zip from which the installer was made.
+    fn publish_with(&self, refuses: &str, made_from: &str) -> (Vec<String>, bool) {
         let gh =
             "gh() { echo \"$*\" >> asked; [ -z \"$REFUSES\" ] || [[ \"$*\" != \"$REFUSES\"* ]]; }";
         let mut command = Command::new("bash");
@@ -71,6 +92,7 @@ impl Folder {
         command.args(["-e", "-c", &lines]).current_dir(&self.0);
         command.env("NAME", TAG).env("REFUSES", refuses);
         command.env("GH_REPO", "a/b").env("GITHUB_SHA", "c0de");
+        command.env("MADE_FROM", made_from);
         let went_well = command.output().unwrap().status.success();
         let asked = fs::read_to_string(self.0.join("asked")).unwrap_or_default();
         (asked.lines().map(Into::into).collect(), went_well)
@@ -165,24 +187,35 @@ fn nothing_is_signed_if_the_zip_is_not_the_only_one_or_the_key_is_wrong() {
     }
 }
 
-/// A folder with everything that the last job gets.
+/// A folder with everything that the last job gets, each in its own place.
 fn signed_release(name: &str) -> Folder {
     let (folder, zip) = (Folder::new(name), format!("Brmble-{TAG}.zip"));
     folder.write(&zip, b"the zip");
     assert!(folder.sign(&key().0).status.success());
     folder.write_hash();
+    for place in ["signed", "setup"] {
+        fs::create_dir(folder.0.join(place)).unwrap();
+    }
+    let update = format!("Brmble-{TAG}.update");
+    let to = folder.0.join("signed").join(&update);
+    fs::rename(folder.0.join(&update), to).unwrap();
+    folder.write("setup/Brmble-Setup.exe", b"the installer");
+    folder.write_hash_of("setup", "Brmble-Setup.exe");
     folder
 }
 
 #[test]
-fn a_release_has_its_tag_first_and_then_all_three_files() {
+fn a_release_has_its_tag_first_and_then_all_five_files() {
     let folder = signed_release("publish");
     let (asked, went_well) = folder.publish("");
     assert!(went_well);
     assert_eq!(asked.len(), 2, "{asked:?}");
     let tag = format!("api repos/a/b/git/refs -f ref=refs/tags/{TAG} -f sha=c0de");
     assert!(asked[0].starts_with(&tag), "{asked:?}");
-    let files = format!(" Brmble-{TAG}.zip Brmble-{TAG}.zip.sha256 Brmble-{TAG}.update");
+    let files = format!(
+        " README.txt setup/Brmble-Setup.exe setup/Brmble-Setup.exe.sha256 \
+         Brmble-{TAG}.zip Brmble-{TAG}.zip.sha256 signed/Brmble-{TAG}.update"
+    );
     let release = format!("release create {TAG} --verify-tag --prerelease ");
     assert!(
         asked[1].starts_with(&release) && asked[1].ends_with(&files),
@@ -192,7 +225,7 @@ fn a_release_has_its_tag_first_and_then_all_three_files() {
 
 #[test]
 fn nothing_is_published_without_a_signed_file_for_this_very_zip() {
-    let update = format!("Brmble-{TAG}.update");
+    let update = format!("signed/Brmble-{TAG}.update");
     let zip = format!("Brmble-{TAG}.zip");
     let folder = signed_release("missing");
     fs::remove_file(folder.0.join(&update)).unwrap();
@@ -206,9 +239,74 @@ fn nothing_is_published_without_a_signed_file_for_this_very_zip() {
     folder.write(&zip, b"another");
     assert_eq!(folder.publish(""), (vec![], false));
     let folder = signed_release("other-version");
-    let signed = String::from_utf8(folder.signed()).unwrap();
+    let signed = fs::read_to_string(folder.0.join(&update)).unwrap();
     folder.write(&update, signed.replace("test.15", "test.14").as_bytes());
     assert_eq!(folder.publish(""), (vec![], false));
+}
+
+#[test]
+fn nothing_is_published_with_an_installer_of_another_zip() {
+    let folder = signed_release("made-from");
+    for made_from in ["", &"0".repeat(64)] {
+        assert_eq!(folder.publish_with("", made_from), (vec![], false));
+    }
+    let folder = signed_release("damaged-installer");
+    folder.write("setup/Brmble-Setup.exe", b"another");
+    assert_eq!(folder.publish(""), (vec![], false));
+    // A right hash, but of another file.
+    let folder = signed_release("hash-of-another");
+    folder.write("setup/Brmble-Setup.exe", b"another");
+    let zip = format!("Brmble-{TAG}.zip.sha256");
+    let hash = fs::read(folder.0.join(zip)).unwrap();
+    folder.write("setup/Brmble-Setup.exe.sha256", &hash);
+    assert_eq!(folder.publish(""), (vec![], false));
+}
+
+/// The job that makes the installer runs a program of others. Whatever else that puts beside the installer, a zip that
+/// fits its own hash and its own signed file for example, goes nowhere.
+#[test]
+fn nothing_is_published_with_more_files_than_there_should_be() {
+    let (zip, update) = (format!("Brmble-{TAG}.zip"), format!("Brmble-{TAG}.update"));
+    let folder = signed_release("more-files");
+    folder.write(&format!("setup/{zip}"), b"a bad zip");
+    folder.write_hash_of("setup", &zip);
+    let hash = digest(&SHA256, b"a bad zip");
+    let hash: String = hash
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let signed = format!("version {}\nsha256 {hash}\n", &TAG[1..]);
+    folder.write(&format!("setup/{update}"), signed.as_bytes());
+    assert_eq!(folder.publish(""), (vec![], false));
+    for (n, extra) in [
+        format!("setup/{zip}"),
+        "setup/.hidden".into(),
+        "signed/more.update".into(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let folder = signed_release(&format!("one-more-{n}"));
+        folder.write(extra, b"more");
+        assert_eq!(folder.publish(""), (vec![], false), "{extra}");
+    }
+}
+
+/// Of the files that one job gets, those of `installer` can only be where nothing else is.
+#[test]
+fn what_others_made_has_a_folder_of_its_own() {
+    let workflow = workflow();
+    let number = |name: &str| format!("artifact-ids: ${{{{ needs.{name} }}}}\n");
+    let own = |place: &str| format!("          merge-multiple: true\n          path: {place}\n");
+    for (name, place, times) in [
+        ("installer.outputs.setup", "setup", 1),
+        ("sign.outputs.signed", "signed", 2),
+    ] {
+        let download = number(name) + &own(place);
+        assert_eq!(workflow.matches(&number(name)).count(), times, "{name}");
+        assert_eq!(workflow.matches(&download).count(), times, "{name}");
+    }
 }
 
 /// Somebody starts the last job again. That needs no new approval, and the signed files are still there.
@@ -247,10 +345,9 @@ fn the_program_itself_checks_what_was_signed() {
     let workflow = workflow();
     let start = workflow.find("\n  verify:\n").unwrap();
     let end = workflow.find("\n  publish:\n").unwrap();
-    assert!(
-        workflow[start..end]
-            .contains("'--check-update', \"Brmble-$env:NAME.update\", \"Brmble-$env:NAME.zip\"")
-    );
+    assert!(workflow[start..end].contains(
+        "'--check-update', \"signed/Brmble-$env:NAME.update\", \"Brmble-$env:NAME.zip\""
+    ));
     let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../brmble-app/src/update.rs");
     let app = fs::read_to_string(app).unwrap();
     let (_, key) = app.split_once("\nconst KEY: &str = \"").unwrap();
@@ -276,8 +373,50 @@ fn only_one_step_sees_the_key() {
     }
     assert!(!job.contains("checkout"));
     // Nothing is published that the program itself did not check.
-    assert!(workflow.contains("\n  publish:\n    needs: verify\n"));
-    assert!(workflow.contains("\n  verify:\n    needs: sign\n"));
+    let needs = "\n  publish:\n    needs: [build, installer, sign, verify]\n";
+    assert!(workflow.contains(needs));
+    assert!(workflow.contains("\n  verify:\n    needs: [build, sign]\n"));
+}
+
+/// `installer` runs a program of others before anybody allowed the release. It can delete the zip and upload another one
+/// with that name, but not with that number. An empty number means everything for the action.
+#[test]
+fn every_download_is_the_file_of_one_job_and_no_name() {
+    let workflow = workflow();
+    let mut jobs = workflow.split("\n    runs-on: ");
+    let mut head = jobs.next().unwrap();
+    let mut downloads = 0;
+    for job in jobs {
+        let needs = head
+            .rsplit_once("\n    needs: ")
+            .map_or("", |(_, rest)| rest);
+        let needs = needs.lines().next().unwrap_or_default();
+        let needs: Vec<_> = needs.trim_matches(['[', ']']).split(", ").collect();
+        let mut parts = job.split("uses: actions/download-artifact@");
+        let before = parts.next().unwrap();
+        for part in parts {
+            let step = part.split("\n      - ").next().unwrap();
+            let (_, number) = step.split_once("\n          artifact-ids: ").expect(step);
+            let number = number.lines().next().unwrap();
+            let from = number.strip_prefix("${{ needs.").expect(number);
+            assert!(needs.contains(&from.split('.').next().unwrap()), "{number}");
+            // The step before looks at this very number.
+            let (variable, _) = before.split_once(&format!(": {number}\n")).expect(number);
+            let variable = variable.rsplit(' ').next().unwrap();
+            let (_, looks) = before.split_once("for number in ").expect(number);
+            let looked = looks.lines().next().unwrap();
+            assert!(looked.contains(&format!("\"${variable}\"")), "{number}");
+            assert!(looks.contains("[[ \"$number\" =~ ^[0-9]+$ ]] || exit 1"));
+            assert!(
+                !step.contains(" name:") && !step.contains("pattern:"),
+                "{step}"
+            );
+            assert!(step.contains("merge-multiple: true"), "{step}");
+            downloads += 1;
+        }
+        head = job;
+    }
+    assert_eq!(downloads, 7);
 }
 
 /// A tag can be moved to other code. `build` makes what is signed, and `publish` may change the repository, so this is about

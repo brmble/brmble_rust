@@ -7,8 +7,10 @@ This is an early test version for Windows 10 and 11, 64-bit. Expect that things 
 Start
 -----
 
-1. Unzip everything into a new folder, and start Brmble.exe. There is no installer.
-2. Windows can say "Windows protected your PC", because the program is not signed. Click "More info", then "Run anyway".
+1. New: start Brmble-Setup.exe and click "Install". Brmble opens, and is in the start menu as "Brmble Voice". It needs
+   no administrator. Or without an installer: unzip the zip into a new folder, and start Brmble.exe there.
+   Did you use the zip before? Your settings stay, and you can delete the old folder.
+2. Windows can say "Windows protected your PC", because neither is signed. Click "More info", then "Run anyway".
    Do that only if the file comes from https://github.com/brmble/brmble_rust/releases
    If there is no such button, do not switch off your protection. Then this test is not for that PC.
 3. You need a Mumble server. Ask its owner for the address, the port, and the password if there is one.
@@ -40,7 +42,7 @@ that one or an older one? Then it never says anything, and you download this ver
 - Did the PC lose its power in the middle, and Brmble.exe is gone or does not start? Then look in the folder
   "Brmble update" next to it. The version from before is there as old.exe. Delete Brmble.exe if there is one, move
   old.exe to its place, and give it the name Brmble.exe. If there is no such file, download Brmble again. Your settings
-  are in another folder and stay.
+  are in another folder and stay. If you installed Brmble, starting Brmble-Setup.exe again repairs all this.
 
 If you already use the old Brmble or Mumble on that server
 ----------------------------------------------------------
@@ -120,8 +122,10 @@ If you have no talk key, Brmble gets nothing of this while another program is in
 While you choose a key or a button, for 10 seconds at most, it gets both the keyboard and the mouse, but only in its own
 window. That is so without a call and while you are muted too. It keeps only your choice.
 
-To remove Brmble, close it, and delete that folder and the folder with Brmble.exe. The account in it is then gone, and
-servers do not know you any more, but what a server keeps about you stays there.
+To remove Brmble, close it, open "Installed apps" in the settings of Windows, and remove "Brmble Voice" there. It asks
+whether your servers, settings and account may go too. If you say no, they stay. With the zip, delete the folder with
+Brmble.exe, and the folder above if you want that too. Without that folder your account is gone, and servers do not know
+you any more, but what a server keeps about you stays there. The old Brmble is another program, and stays.
 
 Report a problem
 ----------------
