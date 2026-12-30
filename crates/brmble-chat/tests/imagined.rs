@@ -716,6 +716,11 @@ impl World {
                 self.asked[which].is_void = true;
             }
         }
+        // What waited for the rights is thrown away for the same reason.
+        let early = std::mem::take(&mut self.early).into_iter();
+        self.early = early
+            .filter(|(request, _)| !self.is_for_others(request))
+            .collect();
         let changed = self.chat.take_changed();
         for talk in 0..TALKS {
             if changed.contains(&conversation(talk)) {
