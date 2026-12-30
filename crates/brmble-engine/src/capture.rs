@@ -263,6 +263,8 @@ pub struct Faults {
     pub shouts: bool,
     /// Every packet is up to 0.1% softer for how loud the last 10 ms were that came while nothing was sent.
     pub ducks: bool,
+    /// Every packet is up to 0.1% softer for how loud that was which waited to be sent and was taken back last.
+    pub ducks_for_taken_back: bool,
     /// Instead of the automatic volume every 10 ms get the gain that they need by themselves, as in the first
     /// Brmble.
     pub gain_per_frame: bool,
@@ -348,6 +350,14 @@ pub struct Counters {
     pub failed: u64,
 }
 
+/// The highest sample, for the deliberate faults.
+#[cfg(feature = "faults")]
+fn peak(sound: &[f32]) -> f32 {
+    sound
+        .iter()
+        .fold(0.0, |peak, sample| peak.max(sample.abs()))
+}
+
 /// The sending side: see the [module](self).
 pub struct Capture {
     config: CaptureConfig,
@@ -362,6 +372,9 @@ pub struct Capture {
     /// The last frame that came while nothing was sent, for a deliberate fault.
     #[cfg(feature = "faults")]
     kept_back: [f32; FRAME_SAMPLES],
+    /// The highest sample that was taken back last, for another one.
+    #[cfg(feature = "faults")]
+    taken_back: f32,
     #[cfg(feature = "faults")]
     ears: ears::Ears,
     tape: Tape,
@@ -443,6 +456,8 @@ impl Capture {
             volume,
             #[cfg(feature = "faults")]
             kept_back: [0.0; FRAME_SAMPLES],
+            #[cfg(feature = "faults")]
+            taken_back: 0.0,
             #[cfg(feature = "faults")]
             ears: ears::Ears::Own,
             stamps: Stamps::default(),
@@ -1122,11 +1137,12 @@ impl Capture {
         }
         #[cfg(feature = "faults")]
         if self.config.faults.ducks {
-            let peak = self
-                .kept_back
-                .iter()
-                .fold(0f32, |peak, s| peak.max(s.abs()));
-            let factor = 1.0 - 0.001 * peak.min(1.0);
+            let factor = 1.0 - 0.001 * peak(&self.kept_back).min(1.0);
+            sound.iter_mut().for_each(|sample| *sample *= factor);
+        }
+        #[cfg(feature = "faults")]
+        if self.config.faults.ducks_for_taken_back {
+            let factor = 1.0 - 0.001 * self.taken_back.min(1.0);
             sound.iter_mut().for_each(|sample| *sample *= factor);
         }
         // Only now, when nothing of it can be taken back any more.
@@ -1177,10 +1193,17 @@ impl Capture {
                 now.recorded = self.start_of_tape();
             }
             let closed = self.suppression.mixed(closed);
+            #[cfg(feature = "faults")]
+            let gone = peak(self.tape.last(closed));
             self.tape.drop_last(closed);
             let from = now.until(self.passed.saturating_sub(closed as u64));
             let to = now.frames * FRAME_SAMPLES - SEAM;
             let count = self.tape.take(&mut self.packet[from..to]);
+            // What is still there after that does not leave either, as at a mute.
+            #[cfg(feature = "faults")]
+            {
+                self.taken_back = gone.max(peak(self.tape.last(usize::MAX)));
+            }
             self.finish(&now, from + count, send);
         }
     }

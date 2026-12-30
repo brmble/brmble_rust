@@ -51,6 +51,12 @@ impl Tape {
         self.end -= count.min(self.len());
     }
 
+    /// The newest samples, for a deliberate fault.
+    #[cfg(feature = "faults")]
+    pub(super) fn last(&self, count: usize) -> &[f32] {
+        &self.samples[self.end - count.min(self.len())..self.end]
+    }
+
     /// Moves the oldest samples to `out` and returns how many there were.
     pub(super) fn take(&mut self, out: &mut [f32]) -> usize {
         let count = out.len().min(self.len());
