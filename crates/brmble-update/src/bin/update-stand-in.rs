@@ -39,7 +39,9 @@ fn main() -> ExitCode {
             .append(true)
             .create(true)
             .open(folder.join("log.txt"));
-        writeln!(file.as_mut().unwrap(), "{} {line}", role.version).unwrap();
+        // In one piece: the old version that comes back starts while the one before it writes its last lines.
+        let line = format!("{} {line}\n", role.version);
+        file.as_mut().unwrap().write_all(line.as_bytes()).unwrap();
     };
     log(format!(
         "starts {arguments:?} in {:?}",
