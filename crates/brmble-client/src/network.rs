@@ -1018,8 +1018,11 @@ pub(crate) mod tests {
             anna.say(1);
             anna.state.send_voice();
             let start = Instant::now();
-            // The server did not answer in all that time.
-            let late = anna.state.now() + Duration::from_secs(120);
+            // The answer to the ping of the login can be here already, so the session asks again, as it does
+            // every 5 s. Nothing comes in while `hold` is there, so that ping stays without an answer.
+            let asked = anna.state.now() + Duration::from_secs(5);
+            anna.state.session.on_timeout(asked);
+            let late = asked + Duration::from_secs(120);
             anna.state.session.on_tcp(late, &[]);
             anna.state.handle_outputs(Some((late, Route::Tunnel)));
             assert!(anna.state.link.is_none());
