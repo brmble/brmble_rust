@@ -266,15 +266,15 @@ def test_one_case_by_itself_is_judged_as_in_the_self_test(case, monkeypatch, tmp
     key, asked, real = ("codec-40k-10ms", "p240", 0), [], analysis.analyse
     lim = limits()
 
-    def analyse(ref, deg, lim, codec=None, places=None):
-        asked.append((codec, places))
-        return real(ref, deg, lim, codec, places)
+    def analyse(ref, deg, lim, codec=None, places=None, second=False):
+        asked.append((codec, places, second))
+        return real(ref, deg, lim, codec, places, second)
 
     monkeypatch.setattr(analysis, "analyse", analyse)
     monkeypatch.setattr(trials, "offline_case", lambda *a: replace(case))
     monkeypatch.setattr(trials, "level_once_more", lambda c: None)
     assert cli.main(["trial", "gap_10ms", "/".join(map(str, key)), "--out", str(tmp_path)]) == cli.PASS
-    assert len(asked) == 3 and set(asked) == {(case.codec, case.places)}
+    assert len(asked) == 3 and set(asked) == {(case.codec, case.places, case.second)}
     got = json.loads((tmp_path / "trial.json").read_text())
     base = trials.clean(case, lim["detectors"])["events"]
     want = trials.fault_trial(replace(case), "gap_10ms", key, lim["detectors"], lim["ranges"][key[0]], base)

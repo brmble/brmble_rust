@@ -17,7 +17,12 @@ brmble-echo.workspace = true
 brmble-engine = { workspace = true, features = ["faults"] }
 brmble-noise.workspace = true
 brmble-proto.workspace = true
+futures-util = { version = "0.3.31", default-features = false, features = ["sink", "std"] }
 hound = "3.5"
+# The server side of the chat, see src/fake_chat.rs.
+http-body-util = "0.1.3"
+hyper = { version = "1.7", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.17", default-features = false, features = ["tokio"] }
 lexopt = "0.3"
 # The feature shows the buffer behind the time stretching, which tells what is playing.
 neteq = { version = "1.0.4", default-features = false, features = ["parity"] }
@@ -37,6 +42,7 @@ socket2 = "0.6"
 sonora = "0.3.0"
 tokio = { version = "1.52", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 # A library for harness/mute, which makes the packets of the program again.
 [[example]]

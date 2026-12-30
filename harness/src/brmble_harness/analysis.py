@@ -2,26 +2,27 @@
 
 import numpy as np
 
-from . import delay, detect
+from . import delay, detect, swaps
 from .config import limits
 from .signals import SR
 
 
-def analyse(ref, deg, lim=None, codec=None, places=detect.PLACES):
+def analyse(ref, deg, lim=None, codec=None, places=detect.PLACES, second=False):
     """All signal measures of one output against its input, both 48 kHz and on one clock.
 
     With `codec`, (bitrate, frame_ms) and maybe the mode of Opus, `mismatch` leaves out what Opus codes otherwise
     because of our chirps. `places` is where its packets may begin: known behind our own codec, and not in a recording.
+    With `second` the detector in swaps.py counts too, beside the first one. It needs the codec.
     """
     lim = lim or limits()["detectors"]
     a = detect.follow_clicks(detect.prepare(ref, deg, lim["jump_cost"]), lim)
     if codec:
         a.other_mode = detect.other_mode(a, *codec)
         a.alone = detect.opus_alone(a, *codec, places=places)
-    return a, measures(a, lim)
+    return a, measures(a, lim, codec if second else None)
 
 
-def measures(a, lim):
+def measures(a, lim, second=None):
     deficit, speech = detect.gap_scores(a, lim["gap_active_db"])
     events = (
         detect.gaps(a, deficit, speech, lim["gap_db"])
@@ -33,6 +34,9 @@ def measures(a, lim):
     clips = detect.clipping(a)
     lost = [o for o in detect.onsets(a) if o["lost_ms"] > lim["onset_lost_ms"]]
     events += [{"kind": "onset_lost", "at_s": o["at_s"], "ms": o["lost_ms"]} for o in lost]
+    if second:
+        more = swaps.more_mismatches(a, second, lim[swaps.LIMIT], [e for e in events if e["kind"] == "mismatch"])
+        events += more
     events.sort(key=lambda e: e["at_s"])
     ppm, evidence = delay.drift_ppm(a.ref16, a.deg16, a.segs)
     kinds = {
@@ -53,6 +57,8 @@ def measures(a, lim):
         "drift_ppm": ppm,
         "drift_evidence_s": float(evidence),
         "counts": kinds,
+        # Of the mismatches in there: those that the first detector does not see. Only where the second one runs.
+        **({"mismatch_second_only": len(more)} if second else {}),
         # The two ways to count, see the README. Neither is an event of its own.
         "mismatch_not_followed": [e["at_s"] for e in detect.mismatches(a, lim, follow=False)],
         "cut_or_slide": [[t, n] for t, n in a.small_moves(lim["jump_ms"])[1] if not detect._ignored(a, t)],

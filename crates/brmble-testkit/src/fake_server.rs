@@ -196,6 +196,7 @@ enum ToClient {
 struct State {
     certificate: ServerCertificate,
     password: String,
+    welcome: String,
     /// Ignores all datagrams.
     udp_blocked: bool,
     tcp_delay: Duration,
@@ -233,6 +234,7 @@ impl FakeServer {
             state: Mutex::new(State {
                 certificate: ServerCertificate::create(),
                 password: password.into(),
+                welcome: WELCOME.into(),
                 udp_blocked: false,
                 tcp_delay: Duration::ZERO,
                 crowd: Vec::new(),
@@ -263,6 +265,11 @@ impl FakeServer {
     /// For connections from now on.
     pub fn set_certificate(&self, certificate: ServerCertificate) {
         self.shared.lock().certificate = certificate;
+    }
+
+    /// Instead of [`WELCOME`], for logins from now on.
+    pub fn set_welcome(&self, html: &str) {
+        self.shared.lock().welcome = html.to_owned();
     }
 
     pub fn block_udp(&self, blocked: bool) {
@@ -348,6 +355,21 @@ impl FakeServer {
         for message in messages {
             state.send_to(session, message);
         }
+    }
+
+    /// Takes a channel away for this user, and gives its number to another one. The real server does that with the number
+    /// of the last one.
+    pub fn replace_channel(&self, session: u32, channel: u32, name: &str) {
+        let gone = messages::ChannelRemove {
+            channel_id: channel,
+        };
+        let new = messages::ChannelState {
+            channel_id: Some(channel),
+            parent: Some(0),
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        self.tell(session, vec![gone.into(), new.into()]);
     }
 
     /// The next user gets this id. The real server gives an id again as well, after it gave all others.
@@ -679,7 +701,7 @@ fn log_in(
     let sync = messages::ServerSync {
         session: Some(session),
         max_bandwidth: Some(558_000),
-        welcome_text: Some(WELCOME.into()),
+        welcome_text: Some(state.welcome.clone().into()),
         ..Default::default()
     };
     send(sync.into());
@@ -911,7 +933,7 @@ fn crypto_provider() -> CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
-fn tls_config(certificate: ServerCertificate) -> Arc<rustls::ServerConfig> {
+pub(crate) fn tls_config(certificate: ServerCertificate) -> Arc<rustls::ServerConfig> {
     #[derive(Debug)]
     struct Always(ServerCertificate);
     impl ResolvesServerCert for Always {

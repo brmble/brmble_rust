@@ -264,7 +264,7 @@ def has_output(measures):
 
 def clean(case, lim):
     """The measures of a case without a fault. Faults are placed away from the events in here."""
-    return analysis.analyse(case.ref, case.deg, lim, case.codec, case.places)[1]
+    return analysis.analyse(case.ref, case.deg, lim, case.codec, case.places, case.second)[1]
 
 
 def inject(case, name, key, base_events, lim):
@@ -272,7 +272,7 @@ def inject(case, name, key, base_events, lim):
     case.rng = rng_for(name, *key)
     y, marks = faults.FAULTS[name](case, avoid=[e["at_s"] for e in base_events])
     y = opus.to_float(opus.to_int16(y))  # recordings hold 16 bits
-    return y, marks, analysis.analyse(case.ref, y, lim, case.codec, case.places)[1]
+    return y, marks, analysis.analyse(case.ref, y, lim, case.codec, case.places, case.second)[1]
 
 
 def fault_trial(case, name, key, lim, ranges, base_events, heard=True, same_speech_db=None):

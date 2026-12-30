@@ -6,9 +6,10 @@ use std::mem;
 use std::time::Duration;
 
 use crate::Time;
-use crate::answers::{self, Event, Login, Page, Refusal, RoomNews, Shape, Sync, What};
+use crate::answers::{self, Attachment, Event, Login, Page, Refusal, RoomNews, Shape, Sync, What};
 use crate::request::{Request, Ticket, Transaction};
 use crate::room::{Entry, Room, Unread};
+use crate::text::Plain;
 
 /// Longest message that we send, in bytes.
 pub const MAX_TEXT: usize = 16 * 1024;
@@ -166,6 +167,8 @@ pub struct Line {
     pub is_ours: bool,
     /// `None` if it was deleted.
     pub text: Option<String>,
+    /// A picture or something else. Its name is not in the text.
+    pub file: Option<Attachment>,
     /// There was more, and it is left out.
     pub is_cut: bool,
     pub is_edited: bool,
@@ -322,14 +325,38 @@ impl Chat {
     /// does not exist.
     pub fn set_channels(&mut self, channels: BTreeSet<u32>) {
         if channels != self.channels {
-            self.channels = channels;
+            let mut before = mem::replace(&mut self.channels, channels);
             self.channels.remove(&ROOT);
+            before.retain(|channel| !self.channels.contains(channel));
+            self.forget_rooms(&before);
             let channels = &self.channels;
             self.roomless
                 .retain(|channel, _| channels.contains(channel));
             self.look_for_rooms();
             self.ask_access();
         }
+    }
+
+    /// These channels are gone. If one of the numbers comes back, it can be another channel with a room of its own, so
+    /// the server has to say that again.
+    fn forget_rooms(&mut self, gone: &BTreeSet<u32>) {
+        let is_gone =
+            |place: &Place| channel(&place.conversation).is_some_and(|it| gone.contains(&it));
+        let places = self.places.iter().filter(|(_, place)| is_gone(place));
+        let places: Vec<_> = places.map(|(room, _)| room.clone()).collect();
+        for room in places {
+            self.synced.remove(&room);
+            let place = self.places.remove(&room);
+            self.changed.extend(place.map(|place| place.conversation));
+        }
+        // An answer that is on its way can still have the old rooms.
+        if !gone.is_empty() && self.asked.remove(&Kind::Token).is_some() {
+            (self.needs_token, self.asked_token) = (true, None);
+        }
+        if let Some(login) = &mut self.login {
+            login.channels.retain(|channel, _| !gone.contains(channel));
+        }
+        self.keep_from_others();
     }
 
     /// The rights can be others now: the server said so, or the user went to another channel. Until the answer
@@ -383,8 +410,13 @@ impl Chat {
 
     /// The user scrolled to the start of what is there.
     pub fn older(&mut self, conversation: &Conversation) {
-        if let Some(place) = self.place_mut(conversation) {
-            place.wants_older = place.room.older().is_some();
+        let Some(place) = self.place_mut(conversation) else {
+            return;
+        };
+        let before = place.wants_older;
+        place.wants_older = place.room.older().is_some();
+        if place.wants_older != before {
+            self.changed.insert(conversation.clone());
         }
     }
 
@@ -489,6 +521,11 @@ impl Chat {
         self.login.as_ref().map(|login| login.token.as_str())
     }
 
+    /// Who we are on this server. If that changes, nothing of the account before is here any more.
+    pub fn account(&self) -> Option<&str> {
+        self.login.as_ref().map(|login| login.user.as_str())
+    }
+
     pub fn conversations(&self) -> impl Iterator<Item = &Conversation> {
         let allowed = self.places.values().filter(|place| place.is_allowed);
         allowed.map(|place| &place.conversation)
@@ -504,10 +541,15 @@ impl Chat {
         let Some((place, login)) = self.place(conversation).zip(self.login.as_ref()) else {
             return Vec::new();
         };
-        let line = |entry: &Entry| {
-            let (text, reply_to) = match &entry.what {
-                What::Deleted => (None, None),
-                What::Message { reply_to, .. } => (place.room.text(entry), reply_to.clone()),
+        let line = |(entry, text): (&Entry, Option<(&Plain, bool)>)| {
+            let (text, file, reply_to) = match &entry.what {
+                What::Deleted => (None, None, None),
+                What::Message { file, reply_to, .. } => {
+                    // Whoever puts words in the place of a file takes the file back.
+                    let is_edited = text.is_some_and(|(_, is_edited)| is_edited);
+                    let file = file.clone().filter(|_| !is_edited);
+                    (text, file, reply_to.clone())
+                }
                 _ => return None,
             };
             let user = entry.author.user.clone();
@@ -519,17 +561,38 @@ impl Chat {
                 is_ours: user.as_deref() == Some(&login.user),
                 user,
                 text: text.map(|(text, _)| text.text.clone()),
+                file,
                 is_cut: text.is_some_and(|(text, _)| text.cut),
                 is_edited: text.is_some_and(|(_, is_edited)| is_edited),
                 reply_to,
             })
         };
-        place.room.entries().filter_map(line).collect()
+        place.room.texts().into_iter().filter_map(line).collect()
     }
 
     pub fn has_older(&self, conversation: &Conversation) -> bool {
         self.place(conversation)
             .is_some_and(|place| place.room.has_older())
+    }
+
+    /// Nothing was written before the first of [`Chat::lines`]. Without older ones and without this, they are lost.
+    pub fn begins_here(&self, conversation: &Conversation) -> bool {
+        self.place(conversation)
+            .is_some_and(|place| place.room.is_whole())
+    }
+
+    /// After [`Chat::older`], until they are here.
+    pub fn waits_for_older(&self, conversation: &Conversation) -> bool {
+        self.place(conversation)
+            .is_some_and(|place| place.wants_older && place.room.has_older())
+    }
+
+    /// The id of the last of [`Chat::lines`], also of a conversation that nobody looks at.
+    pub fn newest(&self, conversation: &Conversation) -> Option<&str> {
+        let place = self.place(conversation)?;
+        let is_shown = |entry: &&Entry| matches!(entry.what, What::Deleted | What::Message { .. });
+        let newest = place.room.entries().filter(is_shown).last();
+        newest.map(|entry| entry.id.as_str())
     }
 
     pub fn outgoing(&self) -> &[Outgoing] {
@@ -851,6 +914,7 @@ impl Chat {
                 {
                     place.wants_older = false;
                     place.room.lose_older(from);
+                    self.changed.insert(place.conversation.clone());
                 }
             }
             _ => return self.again(now, &request, None),
@@ -863,10 +927,11 @@ impl Chat {
 
     fn on_token(&mut self, body: &[u8]) -> Result<(), Shape> {
         let login = Login::parse(body)?;
-        let is_same = self
-            .login
-            .as_ref()
-            .is_some_and(|old| old.user == login.user);
+        let is_same = self.account() == Some(&login.user);
+        // Also those that go now.
+        let before = self.places.values();
+        self.changed
+            .extend(before.map(|place| place.conversation.clone()));
         if !is_same {
             self.places.clear();
             self.names.clear();
@@ -901,8 +966,7 @@ impl Chat {
             });
             places.insert(id.clone(), place);
         }
-        let gone = mem::replace(&mut self.places, places).into_values();
-        self.changed.extend(gone.map(|place| place.conversation));
+        self.places = places;
         self.changed
             .extend(self.places.values().map(|place| place.conversation.clone()));
         let places = &self.places;

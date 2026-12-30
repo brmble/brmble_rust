@@ -72,10 +72,17 @@ What works
 - New: make steady noise softer for others, such as that of a fan. It is off at first: "Steady noise" in the settings.
   Clicks of keys and buttons stay.
 - Connect again by itself after the connection was lost.
-- New: chat in the channel where you are. Click "Chat" above the list of people. People with the old Brmble or with
+- Chat in the channel where you are. Click "Chat" above the list of people. People with the old Brmble or with
   Mumble in that channel can read it, and you read what they write.
-  "Chat" and the title of the window say how many messages are new. The first new one is under a line "New".
+- New, on a Brmble server: older messages. Scroll up in the chat and they come, back to the start of the channel. They
+  are also there after you were away, or closed Brmble.
+- New, on a Brmble server: what is new in every channel. A number beside a channel says how many messages you did not
+  read yet, also from while you were away, and the title of the window counts all of them. Click the number to read
+  them. You stay in your own channel, so nobody there notices. The first new one is under a line "New".
+  A message counts as read once you saw the end of that chat, with Brmble in front.
   A message that was not sent says why, and you can send it again or change it.
+  New: select text in the chat with the mouse and copy it with Ctrl+C, also over several messages. Two clicks take a
+  word, three the whole message, and Ctrl+A everything that is loaded. A right click gives "Copy".
   If your talk key is a letter or another key that types, it does not send your voice while you write in Brmble.
 
 What does not work yet
@@ -84,12 +91,14 @@ What does not work yet
 - The talk key while a program with administrator rights is in front, for example a game that was started that way.
   Sending while you speak works there too.
 - Two keys together as talk key.
-- Older messages. The chat shows only what is written while you are connected and in that channel. After you leave the
-  server or close Brmble it is empty, and Brmble cannot tell what you missed.
+- Older messages on a server without Brmble. There the chat shows only what is written while you are connected and in
+  that channel. After you leave the server or close Brmble it is empty, and Brmble cannot tell what you missed.
+- The old Brmble may go on showing a message as new that you read in this one, until you open that channel there.
 - Starting a private message. You can answer one: click "Answer" below it. Only that person gets what you write, until
   you click "Write to" with the name of the channel. You cannot answer somebody who left or has no certificate.
   Private messages from people with the old Brmble can be missing, above all if you took your old account along.
-- Pictures, answers to one message, and changing or deleting what you sent. A message has one line.
+- Pictures and other files. When somebody sends one, the chat only says so, with the name of the file behind it.
+- Answers to one message, and changing or deleting what you sent. A message has one line.
 - Screen share, and everything else of the old Brmble that is not in the list above.
 - Removing echo. Use a headset, or others can hear themselves.
 - Setting your volume by itself, as Mumble does. So others can hear you softer than in Mumble.
@@ -101,7 +110,7 @@ Your data
 Brmble keeps your settings, your account and your passwords in this folder: %LocalAppData%\Brmble Voice
 Windows encrypts the account and the passwords there. The list of servers and names can be read by everybody on your PC
 who can open that folder.
-Brmble does not write messages of the chat to your disk. The server can keep them.
+Brmble does not write messages of the chat to your disk. A Brmble server keeps them, and also what you read.
 
 To hear your talk key while another program is in front, Brmble gets every key you press during a call. It only checks
 whether it is your talk key. Other keys are never stored or sent. While you are muted or deafened it does not listen.

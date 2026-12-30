@@ -12,6 +12,7 @@ mod pages;
 mod part;
 mod people;
 mod scroll;
+mod select;
 mod settings;
 
 use std::cell::RefCell;
@@ -145,6 +146,7 @@ fn prepare(cx: &mut App) {
         KeyBinding::new("shift-tab", PreviousPart, None),
     ]);
     cx.bind_keys(field::keys());
+    cx.bind_keys(chat::keys());
 }
 
 /// What fills the window. Another page means that the keyboard starts again.
@@ -227,8 +229,12 @@ struct View {
     held: Option<Hold>,
     /// The real state of a key or button. Tests have their own.
     is_down: fn(Input) -> Option<bool>,
+    /// What people call this time, in milliseconds since 1970. Tests have their own.
+    when: fn(u64) -> String,
 
     chat: ChatView,
+    /// What people wrote, to select and copy it.
+    reading: FocusHandle,
     /// What the user writes for the others.
     words: Entity<Field>,
 
@@ -286,6 +292,7 @@ impl View {
             // moment, and that ends the choice too. So no test notices if `leave_choice` is missing here.
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
+                    this.chat.stop_dragging();
                     this.release(cx);
                     this.leave_choice(cx);
                 }
@@ -347,7 +354,9 @@ impl View {
             talk,
             held: None,
             is_down: input::is_down,
+            when: chat::when,
             chat: ChatView::default(),
+            reading: stop(cx),
             words,
             adjusted: None,
             open_settings: stop(cx),

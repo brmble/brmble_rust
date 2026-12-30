@@ -28,7 +28,8 @@
   "onset_lost_ms": 11.0,
   "talker_step_db": 7.1,
   "talker_peak_db": 8.1,
-  "talker_spread_ms": 10.1
+  "talker_spread_ms": 10.1,
+  "left_over_db": 4.9
  },
  "ranges": {
   "codec-40k-10ms": {
@@ -206,6 +207,225 @@
     "cut_or_slide": {
      "count": 0,
      "per_hour": 0.0
+    }
+   },
+   "codec-72k-10ms": {
+    "hours": 10.4,
+    "speakers": 28,
+    "kinds": {
+     "gap": {
+      "count": 4,
+      "per_hour": 0.385,
+      "speakers_with_one": 2,
+      "dispersion": 2.72,
+      "upper_95_per_hour": 1.435,
+      "allowed_in_one_hour": 5
+     },
+     "discontinuity": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "delay_jump": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "mismatch": {
+      "count": 7,
+      "per_hour": 0.673,
+      "speakers_with_one": 2,
+      "dispersion": 3.26,
+      "upper_95_per_hour": 2.041,
+      "allowed_in_one_hour": 6
+     },
+     "delay_stays": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "onset_lost": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "clip": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     }
+    },
+    "mismatch_not_followed": {
+     "count": 7,
+     "per_hour": 0.673
+    },
+    "cut_or_slide": {
+     "count": 0,
+     "per_hour": 0.0
+    }
+   },
+   "codec-40k-20ms": {
+    "hours": 10.4,
+    "speakers": 28,
+    "kinds": {
+     "gap": {
+      "count": 3,
+      "per_hour": 0.288,
+      "speakers_with_one": 2,
+      "dispersion": 1.8,
+      "upper_95_per_hour": 1.002,
+      "allowed_in_one_hour": 4
+     },
+     "discontinuity": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "delay_jump": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "mismatch": {
+      "count": 13,
+      "per_hour": 1.25,
+      "speakers_with_one": 8,
+      "dispersion": 1.77,
+      "upper_95_per_hour": 2.311,
+      "allowed_in_one_hour": 6
+     },
+     "delay_stays": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "onset_lost": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "clip": {
+      "count": 3,
+      "per_hour": 0.288,
+      "speakers_with_one": 3,
+      "dispersion": 1.01,
+      "upper_95_per_hour": 0.747,
+      "allowed_in_one_hour": 3
+     }
+    },
+    "mismatch_not_followed": {
+     "count": 15,
+     "per_hour": 1.442
+    },
+    "cut_or_slide": {
+     "count": 0,
+     "per_hour": 0.0
+    }
+   }
+  }
+ },
+ "false_alarms_now": {
+  "detectors_sha256": "3dba17c53e3bf41b75e49cf5394acaf475fda7989d8fcd78cdfdff4da7520a56",
+  "codecs": {
+   "codec-40k-10ms": {
+    "hours": 10.4,
+    "speakers": 28,
+    "kinds": {
+     "gap": {
+      "count": 3,
+      "per_hour": 0.288,
+      "speakers_with_one": 2,
+      "dispersion": 1.8,
+      "upper_95_per_hour": 1.002,
+      "allowed_in_one_hour": 4
+     },
+     "discontinuity": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "delay_jump": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "mismatch": {
+      "count": 12,
+      "per_hour": 1.154,
+      "speakers_with_one": 8,
+      "dispersion": 1.25,
+      "upper_95_per_hour": 1.979,
+      "allowed_in_one_hour": 6
+     },
+     "delay_stays": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "onset_lost": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "clip": {
+      "count": 2,
+      "per_hour": 0.192,
+      "speakers_with_one": 2,
+      "dispersion": 1.08,
+      "upper_95_per_hour": 0.632,
+      "allowed_in_one_hour": 3
+     }
+    },
+    "mismatch_not_followed": {
+     "count": 17,
+     "per_hour": 1.634
+    },
+    "cut_or_slide": {
+     "count": 0,
+     "per_hour": 0.0
+    },
+    "mismatch_second_only": {
+     "count": 2,
+     "per_hour": 0.192
     }
    },
    "codec-72k-10ms": {

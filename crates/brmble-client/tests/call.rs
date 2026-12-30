@@ -8,6 +8,7 @@ mod common;
 
 use std::cell::Cell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ use brmble_device::Backend;
 use brmble_device::fake::Spec;
 use brmble_device::{Periods, Stats, Status};
 use brmble_engine::codec::EncoderConfig;
+use brmble_testkit::fake_chat::{FRIEND, FakeChat};
 use brmble_testkit::fake_server::{FakeServer, Seen};
 use brmble_testkit::path::{LongCheck, Person, Stage, line_up};
 use brmble_testkit::relay::Relay;
@@ -89,6 +91,65 @@ fn mute_is_complete_when_it_returns() {
     }
     wait_until("anna is heard", || !ben.call.talking().is_empty());
     assert!(ben.call.is_muted());
+}
+
+/// The chat gets as much as the server can send, while two people talk. Nobody hears that, and a mute is as quick as
+/// always.
+#[test]
+fn a_flood_of_chat_disturbs_no_voice() {
+    use brmble_client::chat::{Chat, ChatConfig, Conversation};
+
+    let (fake, server) = start();
+    let written = FakeChat::start().unwrap();
+    let chat = Chat::start(ChatConfig {
+        api: written.api(),
+        identity: Identity::create().unwrap(),
+        name: "anna".into(),
+        certificate: None,
+    })
+    .unwrap();
+    chat.set_channels([1, 2].into());
+    chat.open(Some(Conversation::Channel(1)));
+    let done = AtomicBool::new(false);
+    let read = thread::scope(|scope| {
+        let flood = scope.spawn(|| {
+            let text = "flood ".repeat(2000);
+            let mut read = 0;
+            while !done.load(Ordering::Relaxed) {
+                for _ in 0..5 {
+                    written.write(1, FRIEND, &text);
+                }
+                read += usize::from(chat.news(ms(10)).is_some());
+            }
+            read
+        });
+        let result = std::panic::catch_unwind(|| {
+            assert_eq!(hear_each_other(&server), 72_000);
+            let stage = Stage::new().unwrap();
+            let anna = enter(&stage, &server, "anna", Transmit::Continuous);
+            for _ in 0..20 {
+                anna.say(sound::speech(1.0), true);
+                wait_until("anna is heard", || anna.call.meter().sending);
+                let start = Instant::now();
+                anna.call.set_muted(true);
+                let time = start.elapsed();
+                assert!(time < ms(250), "{time:?}");
+                anna.call.set_muted(false);
+                wait_until("open again", || !anna.call.is_muted());
+            }
+            // Not right after the last unmute: that throws away the end of the utterance before it if the network thread
+            // did not send it yet.
+            anna.say(sound::speech(1.0), true);
+            wait_until("anna is heard", || anna.call.meter().sending);
+            anna.call.set_muted(true);
+            is_silent(&fake);
+        });
+        done.store(true, Ordering::Relaxed);
+        let read = flood.join().unwrap();
+        result.unwrap();
+        read
+    });
+    assert!(read > 50, "the chat was not busy: {read}");
 }
 
 /// The server mutes: the program shows it, although the user did nothing.

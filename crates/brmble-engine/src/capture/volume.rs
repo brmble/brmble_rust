@@ -238,6 +238,12 @@ impl Volume {
     pub(super) fn hear(&mut self, frame: &[f32; FRAME_SAMPLES]) {
         self.now.hear(frame);
     }
+
+    /// For a deliberate fault: goes back a bit in a frame in which the microphone hears no speech.
+    #[cfg(feature = "faults")]
+    pub(super) fn relax(&mut self) {
+        self.now.gain *= 0.999;
+    }
 }
 
 impl State {

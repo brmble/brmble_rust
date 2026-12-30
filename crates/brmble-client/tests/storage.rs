@@ -47,6 +47,8 @@ fn save_everything(secrets: &Secrets, identity: &Identity) {
     assert_eq!(kept.hash(), identity.hash());
     let kept = secrets.pin_server_certificate(&server, certificate);
     assert_eq!(kept, Ok(certificate));
+    let kept = secrets.pin_chat_certificate(&server, Fingerprint([8; 32]));
+    assert_eq!(kept, Ok(Fingerprint([8; 32])));
     save_passwords(secrets);
 }
 
@@ -70,6 +72,8 @@ fn check_everything(secrets: &Secrets, identity: &Identity) {
     assert_eq!(loaded.hash(), identity.hash());
     let certificate = secrets.server_certificate(&server).unwrap();
     assert_eq!(certificate, Some(Fingerprint([7; 32])));
+    let certificate = secrets.chat_certificate(&server).unwrap();
+    assert_eq!(certificate, Some(Fingerprint([8; 32])));
     let password = secrets.password(&server).unwrap().unwrap();
     assert_eq!(password.expose(), PASSWORD);
     let channels = secrets.channel_passwords(&server).unwrap();
@@ -95,7 +99,7 @@ fn encrypted_folder_works<P: Protector + Copy + 'static>(protector: P) {
     check_everything(&open(), &identity);
 
     let stored = files(folder.path());
-    assert_eq!(stored.len(), 4, "no temporary files: {stored:?}");
+    assert_eq!(stored.len(), 5, "no temporary files: {stored:?}");
     for file in &stored {
         let name = file.file_name().unwrap().to_string_lossy();
         assert!(!name.contains("example") && !name.contains("anna"));
@@ -113,6 +117,7 @@ fn encrypted_folder_works<P: Protector + Copy + 'static>(protector: P) {
         let results = [
             secrets.identity("anna").map(|_| ()),
             secrets.server_certificate(&server).map(|_| ()),
+            secrets.chat_certificate(&server).map(|_| ()),
             secrets.password(&server).map(|_| ()),
             secrets.channel_passwords(&server).map(|_| ()),
         ];
@@ -152,12 +157,17 @@ fn encrypted_folder_works<P: Protector + Copy + 'static>(protector: P) {
     assert!(matches!(first, Err(StorageError::Unreadable(_))));
     let first = open().pin_server_certificate(&address(), other);
     assert!(matches!(first, Err(StorageError::Unreadable(_))));
+    let first = open().pin_chat_certificate(&address(), other);
+    assert!(matches!(first, Err(StorageError::Unreadable(_))));
     all_unreadable();
 
     // A damaged entry can be replaced, and removed.
     open().replace_identity("anna", &identity).unwrap();
     open()
         .replace_server_certificate(&address(), Fingerprint([7; 32]))
+        .unwrap();
+    open()
+        .replace_chat_certificate(&address(), Fingerprint([8; 32]))
         .unwrap();
     save_passwords(&open());
     check_everything(&open(), &identity);

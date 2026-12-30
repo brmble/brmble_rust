@@ -13,7 +13,7 @@ from functools import cached_property
 import numpy as np
 from scipy.signal import firwin, oaconvolve
 
-from . import detect, opus
+from . import detect, opus, swaps
 from .signals import SR, active_level, db, frame_power, no_rumble
 
 MS = SR // 1000
@@ -45,6 +45,11 @@ class Case:
     def places(self):
         """Where the packets may begin, see detect.PLACES."""
         return detect.PLACES if self.live else detect.KNOWN_PLACE
+
+    @property
+    def second(self):
+        """Whether the second detector for swapped packets counts here, see swaps.py."""
+        return swaps.used(self.codec, self.live)
 
     @cached_property
     def voice(self):

@@ -429,10 +429,10 @@ What to look for, and what each answer would mean, was written down before anybo
 
 **Nearly all unknown packets are a mistake of the account.** In exactly the 12 recordings by UDP with a stretch of them, the first packet is digital silence with one bit changed, the first one of byte 73. That is [the bit that the encryption changes](#what-changed-after-it), and where it is depends on the bytes before the sound. Those became more with the format of Mumble 1.5, which this program speaks and the one of the first session did not. The account only knew the old ones. Nobody had thought of that, and the proofs of the search only had the old format as well.
 
-With the new format known, the account of the same recordings explains 812 of the 813 and 22 of the 23, bit for bit, and none of them is from a closed time (*measured*, with a repaired copy whose own proof is not finished). Two packets are left, and they have nothing to do with that bit:
+With the new format known, the account of the same 52 recordings of the good program explains 812 of the 813 and 22 of the 23. Of all 101,230 packets 101,229 are made again, every bit the same, and none is from a closed time (*measured*, with a repaired copy whose own proof is not finished). The count of `mute-tunnel-1` was stopped once, before its end, and then done again from its beginning to its end. Two packets are left, and they have nothing to do with that bit:
 
 - **`key-udp-6` at 20.872 s**, the first packet after a press of the talk key. It is explained, with sound from 20 ms before the press, where 30 are allowed. But if it began up to 12 ms earlier, it would have the very same bytes. Then 2.1 ms of its sound would be from 30 to 32 ms before the press, at -44 dB. The bytes are the same with and without them, so nobody can hear it. It is no mute.
-- **`mute-tunnel-1` at 50.201 s**, the last packet of the recording, when the talker left. It is more than 4 s after the last command, so it has nothing to do with a mute. Its cause is not known.
+- **`mute-tunnel-1` at 50.201 s**, the last packet of the recording, when the talker left. It is more than 4 s after the last command, so it has nothing to do with a mute. The full count did not explain it either: its cause is not known.
 
 **That turns nothing green.** It was found with the outcome known, and with other code than the one that was fixed before. A verdict needs new recordings.
 

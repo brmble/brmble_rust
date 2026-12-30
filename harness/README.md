@@ -27,7 +27,9 @@ uv run harness selftest --offline --split calibration
 | Command | Purpose |
 |---|---|
 | `harness proof` | The final proof, once. See [below](#the-final-proof) |
-| `harness rehearsal` | The same on ten other speakers, once and before it. See [below](#the-final-proof) |
+| `harness rehearsal` | The same on other speakers, before it. The rules say which list is next. See [below](#the-final-proof) |
+| `harness collection --recordings DIR` | Whether SLR83 has something that disturbs a measure, on its 6 speakers of `check`. It refuses before the freeze and a count that holds, with other recordings than the 72 that are planned, and with other limits than the freeze declares. Every outcome stays in [check.json](config/check.json). Its limits were agreed on 2026-12-30 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4, H) |
+| `harness second-limit` | Makes the limit of the second detector again by its rule, and compares |
 | `harness selftest --recordings DIR` | The self-test with recordings that exist already |
 | `harness selftest --split calibration` | The self-test on calibration speakers, while developing. Ten speakers are too few to pass |
 | `harness selftest --split evaluation --recordings DIR` | The first rehearsal again, on the 24 speakers. It wants all 144 recordings, and no other. It says nothing new any more, because limits come from these speakers now |
@@ -70,6 +72,15 @@ Values are compared as they are and rounded only in the reports. Before anything
 Repeated runs are compared in pairs. The intervals draw speakers, traces and runs together, because the same speakers come back in every input.
 
 `mismatch` is reported but does not count in `events_per_minute`: it also reacts to correct loss concealment.
+
+### A second detector for swapped packets
+
+`detect.mismatches` missed too many swapped packets in the second rehearsal. Beside it stands `swaps.py`. It takes from the output what the input explains and compares the rest with the worst that Opus alone leaves of the same speech, with its packets at eight other places. More than that plus `left_over_db` is a `mismatch` too. `harness second-limit` makes that limit again by its rule, from speech that is used up.
+
+- **It runs in `codec-40k-10ms` only.** Mismatches of that profile may not be compared with those of another. The report says so beside the number, and how many only the second one saw (`mismatch_second_only`).
+- **It does not run on recordings,** so also not where Brmble talks. It was once tried there with the look-ahead of the wrong mode of Opus, and then it sees nothing at all. Now that is an error: of sound speech Opus alone must explain most. With the right look-ahead it did what was asked of it there, and it stays off all the same: Mumble would be judged with one detector and Brmble with two.
+- **It is not to be trusted after a change of delay of more than 10 ms,** because it lays Opus alone beside the output with one delay. On used speech it added 46 events after such changes (*measured*).
+- **It was allowed as an exception.** It gives more false events than the rule allowed that was written before the search ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4, H).
 
 ### Mismatches are counted in two ways
 
@@ -142,7 +153,7 @@ A lost start is speech that is missing before the output has been present for 20
 All limits are in [config/limits.json](config/limits.json). Changing one is an owner decision.
 
 1. `calibrate` makes limits of two sorts. A limit is the worst score that good audio reached plus a margin that is fixed in `calibrate.py`. The limits for **single moments**, such as a gap or a click, come from the ten **calibration** speakers only. What a **whole piece** may look like, such as its level and its treble, comes from the 24 **evaluation** speakers as well. A rehearsal that failed used those up, and the owner agreed to this on 2026-12-28. They can never prove anything again. The gap limit is the 30 dB of the specification. The waveform match has rare outliers on good audio, so it has a budget instead: at most one false event per hour, for both bands together, in the setting of Opus that has the most ([how these two limits came about](#how-the-two-limits-of-mismatch-came-about)).
-2. `false-alarms` then counts how often the limits for single moments are wrong, on 28 speakers that those limits never saw, 24 of them the evaluation speakers. Only totals come out of it. Counting until the number is nice would tune the detectors on this speech, so [config/false-alarms.json](config/false-alarms.json) keeps every start, the totals before they are shown, and the reason for another count. It counts only committed code, and refuses the result if anything of the harness changed meanwhile.
+2. `false-alarms` then counts how often the limits for single moments are wrong, on 28 speakers that those limits never saw, 24 of them the evaluation speakers. Only totals come out of it. Counting until the number is nice would tune the detectors on this speech, so [config/false-alarms.json](config/false-alarms.json) keeps every start, the totals before they are shown, and the reason for another count. It counts only committed code, and refuses the result if anything of the harness changed meanwhile. The gates keep the rates of the first count, `false_alarms` in `limits.json`. A later count stands beside it as `false_alarms_now`, and no proof or rehearsal starts if it allows more false alarms in one hour than the first. Otherwise a detector with more false alarms would give itself more room.
 3. The self-test injects faults in audio of 64 **proof** speakers that nothing else uses, offline and in recordings.
 
 A fault with a time is only "found" when the right detector reports it at that time. A fault without a time must move its own measure outside the calibrated range, in the right direction.
@@ -366,7 +377,7 @@ Judged once, on 2026-12-29, with the frozen limits and the instrument of commit 
 
 The other gates of this kind have none, and neither has any mix of talkers. The scores and the counted false alarms are within their limits. The four missed pieces are of four speakers, and in each of them one of the five swaps was seen, where two are needed. One piece had no place for five swaps.
 
-**The owner chose on 2026-12-29: no proof now.** First the detector for swapped packets is repaired. A repaired instrument needs another rehearsal with new voices before a proof. He also agreed that Brmble is compared with tuned Mumble already, with the words that the instrument is not proven ([the outcome](#brmble-of-2026-12-29-with-the-frozen-instrument)). The 64 proof speakers are still unused. [config/rehearsal.json](config/rehearsal.json) has the log.
+**The owner chose on 2026-12-29: no proof now.** First the detector for swapped packets is repaired. A repaired instrument needs another rehearsal with new voices before a proof. The same day he agreed to the repair, to those voices and to the rules ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4, H). He also agreed that Brmble is compared with tuned Mumble already, with the words that the instrument is not proven ([the outcome](#brmble-of-2026-12-29-with-the-frozen-instrument)). The 64 proof speakers are still unused. [config/rehearsal.json](config/rehearsal.json) has the log.
 
 **The chance to pass the proof was given in two ways, and they are far apart** (*computed*; gates and pieces count as independent):
 
@@ -797,6 +808,7 @@ Nothing here is in the repository. `harness fetch` downloads it to `data/` and c
 | Set | Used | Licence, read at the source |
 |---|---|---|
 | [VCTK 0.92](https://datashare.ed.ac.uk/handle/10283/3443), microphone 2, 48 kHz | All 108 speakers with this microphone. 6501 files, 762 MB, and 7925 for the false alarms, 939 MB, of which 181 are in both. Only these are fetched from the 11 GB archive | CC BY 4.0. Veaux, Yamagishi, MacDonald, University of Edinburgh |
+| [SLR83](https://www.openslr.org/83/), British and Irish English, 48 kHz | 96 speakers. 1173 files, 445 MB. Only with `harness fetch --slr83`, one file at a time, because that server refuses more | CC BY-SA 4.0. Demirsahin, Kjartansson, Gutkin, Rivera, Google |
 | [PLC Challenge 2022](https://github.com/microsoft/PLC-Challenge) blind set references | 48 clips, 233 MB archive | The repository is MIT. Its paper calls the source a public domain podcast set (LibriVox). There is no separate statement for the audio |
 
 Every speaker has one task:
@@ -807,15 +819,19 @@ Every speaker has one task:
 | `evaluation` | 24 | The first rehearsal, on 2026-12-28. Since then the limits for whole pieces. Also part of `false_alarms` |
 | `false_alarms` | 28 | Ten hours in which no sentence repeats: all speech of the evaluation speakers and of 4 of `rehearsal`. Only `harness false-alarms` may use it, and it gives totals |
 | `rehearsal` | 10 | The second rehearsal, on 2026-12-29. That used them up: they can never prove anything again. All speakers that the other lists do not have. 43 to 49 sentences each, drawn on 2026-12-28 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4, G) |
+| `rehearsal-3`, `-4`, `-5` | 30 each | The next rehearsals, from SLR83: at most three, in this order. About 11 sentences each, drawn on 2026-12-29 before any of it was heard or measured |
+| `check` | 6 | From SLR83 too: whether that collection has something that disturbs a measure. No result is made from them |
 | `proof` | 64 | The self-test, and nothing else. Each has 40 sentences: 20 of the first draw and 20 of a second one, made on 2026-12-27 for 512 pieces instead of 128 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4) |
 
 ## The final proof
 
 The proof speakers can prove something only once, so there is one command for them, without options: `uv run harness proof`. It makes the 512 recordings and gives the verdict. [config/proof.json](config/proof.json) declares what it does: the plan, the speech and the limits by hash, how the faults are placed, and what counts as a pass. That was written before anybody saw a result.
 
-**The limits are frozen since 2026-12-28,** in place of those of the day before. `limits_sha256` is the hash of all of `limits.json`, the counted false alarms included. If one number in it changes, the command refuses.
+**The limits were frozen on 2026-12-28,** in place of those of the day before. On 2026-12-29 one was added, `left_over_db`, and no other changed. They are frozen again after the count. `limits_sha256` is the hash of all of `limits.json`, the counted false alarms included. If one number in it changes, the command refuses.
 
 **`uv run harness rehearsal` comes first,** once, on the ten speakers that are in no other list. It has the same lock, with its own declaration in [config/rehearsal.json](config/rehearsal.json): 120 recordings, 120 pieces for each profile, and 60 mixes of talkers. It proves nothing. It says whether the proof has a fair chance, by a rule that was fixed before it: [document 03, section 8.4, G](../docs/research/03-automated-audio-testing.md). Its three outcomes are "pass", "not passed" (the owner chooses) and "fail". What follows here holds for both.
+
+**That rehearsal did not pass, and those ten speakers are used up.** So `harness rehearsal` goes on with the lists of the next collection, each with its own declaration, [rehearsal-3.json](config/rehearsal-3.json) to `rehearsal-5.json`. On 2026-12-29 the owner agreed to how it goes on ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4, H): the detector for swapped packets gets a second one beside it, for the way Brmble sends only. Then come at most three rehearsals with new voices from another collection, each with 30 speakers and 4 pieces of each. A list only opens for a repaired and frozen instrument, and after two that did not pass the owner is asked again. A failure stays a failure, whatever its cause was. **Reviewed, and frozen on 2026-12-30:** [rehearsal-3.json](config/rehearsal-3.json) declares the limits and those of the check. The count of false alarms held. **The check of the collection failed on the same day,** on hum and on the level in recordings of Mumble ([outcome](../docs/research/03-automated-audio-testing.md), section 8.4, H). So it does not start, and the owner is asked. In the other two lists and in `proof.json` `limits_sha256` is empty, so those do not start either. The command itself guards the order: it takes the next list only when `check.json` has a pass with this very instrument, or a decision of the owner with its date, when its declaration says what was `repaired` and how it was `reviewed`, never for an instrument that a rehearsal has judged, and the third after two failures only with an `owner_decision`.
 
 **The proof starts only after a rehearsal that passed.** After "not passed" it needs what the owner decided, written as `owner_decision` in `proof.json`. After "fail" it never starts.
 
@@ -835,7 +851,7 @@ It starts only when no limit is listed under `not_final`, speech, limits and pla
 
 Until there is a verdict, nothing else can open these speakers. The lock is where a sentence is read (`corpus.load_vctk`) and where a recording is taken apart (`trials.rig_case`), so it also holds for scripts outside the harness, such as `crates/brmble-testkit/compare/speech.py`. The speech of `false-alarms` has the same lock, and no result ever opens it. `harness analyse` does not know whose speech it gets: it opens any file. So do not use it on `out/proof` or `out/rehearsal-of-ten`. Every command that needs the corpus also checks the SHA-256 of all its files, these speakers included. That reads their bytes and measures nothing. After it they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has none left.
 
-**Only one at a time.** `proof.lock`, `rehearsal.lock` and `false_alarms.lock` in the data folder exist while such a command runs, from reading its declaration until the result is written. After a crash the file stays, and the message says which file to delete.
+**Only one at a time.** `proof.lock`, one such file for every rehearsal, and `false_alarms.lock` in the data folder exist while such a command runs, from reading its declaration until the result is written. After a crash the file stays, and the message says which file to delete.
 
 ## Tests
 

@@ -123,6 +123,12 @@ impl Detector {
         self.noise
     }
 
+    /// For a run with what the detector said in another one.
+    #[cfg(feature = "faults")]
+    pub(super) fn set_noise(&mut self, noise: f32) {
+        self.noise = noise;
+    }
+
     fn look_back(&self) -> usize {
         let before = self.stood_out[1..].iter();
         let frames = before.take_while(|stood_out| **stood_out > BEGAN).count();
