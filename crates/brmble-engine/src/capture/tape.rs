@@ -77,6 +77,12 @@ impl Tape {
         self.leave_out(period.unwrap_or(0))
     }
 
+    /// Takes out as much as another run did.
+    #[cfg(feature = "faults")]
+    pub(super) fn cut_exactly(&mut self, count: usize) -> usize {
+        self.leave_out(count.min(self.len().saturating_sub(FADE)))
+    }
+
     fn leave_out(&mut self, count: usize) -> usize {
         let start = self.start;
         let fade = FADE.min(count);

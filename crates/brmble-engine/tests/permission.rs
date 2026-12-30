@@ -11,9 +11,16 @@
 //!
 //! The comparison has a limit. Whether somebody speaks is heard in all sound, also in what may not
 //! leave, and the filters of the detector remember a bit of it. So with voice activation, catching
-//! up, or a tail after the key, the other sign can move a start, a cut or an end by a frame, and then
-//! there is nothing to compare. Only with the same decisions the sound has to be equal. Without
-//! those three nothing depends on the detector, and there it is always compared.
+//! up, or a tail after the key, the other sign can move a start, a cut or an end. So it is done twice:
+//!
+//! - **With what the detector said in the first run**, see `Capture::give_the_detector`. Then all is decided the same,
+//!   and all packets have to be equal up to the end. What may not leave when it comes in is also half, twice and ten
+//!   times as loud there, because the other sign is just as loud. This needs the feature `faults`.
+//! - **With what it hears.** That has to be equal up to the first packet of another form. If only the sound of a packet
+//!   is another one, then the detector moved a start or an end within it, and that is shown, see [`Series::explain`].
+//!   And as long as the volume gets the same, it has to make the same of it, whatever the detector says.
+//!
+//! In a plain series, without those three, nothing depends on the detector, and there it is always compared.
 //!
 //! What may leave is not all: sound from under another rule that was not worth sending then may not be
 //! brought back by the key. So where the key began an utterance, the comparison also turns the sound
@@ -40,8 +47,7 @@
 //! places back, so its sound is what the encoder got for that one.
 //!
 //! And every series runs with the automatic volume. That hears only what leaves, so what may not leave changes
-//! nothing about it, also when it is something else altogether, for minutes. The other sign is just as loud, so in
-//! the random series what may not leave is also softer and louder with the volume. Its gate remembers what left, as
+//! nothing about it, also when it is something else altogether, for minutes. Its gate remembers what left, as
 //! the filter does, so what is closed after it left gets the second comparison too.
 //!
 //! The model knows nothing of blocks, frames, packets or delay. Those are what can go wrong. It does
@@ -237,9 +243,18 @@ struct Compared {
     remembered: usize,
     /// Copies of which the sound was compared.
     copies: usize,
+    /// Pairs in which the detector changed the sound of a packet and nothing else that shows: it moved a start, an
+    /// end or something else within the packet. That it was the detector is shown each time, see [`Series::explain`].
+    moved: [usize; 3],
 }
 
 impl Compared {
+    fn count_moved(&mut self, what: Option<usize>) {
+        if let Some(what) = what {
+            self.moved[what] += 1;
+        }
+    }
+
     fn add(&mut self, more: &Self) {
         self.series += more.series;
         self.times += more.times;
@@ -248,6 +263,9 @@ impl Compared {
         self.key_unclear += more.key_unclear;
         self.remembered += more.remembered;
         self.copies += more.copies;
+        for (moved, more) in self.moved.iter_mut().zip(more.moved) {
+            *moved += more;
+        }
     }
 }
 
@@ -329,6 +347,9 @@ struct Run {
     decisions: Vec<(u64, u64, u64, bool)>,
     /// After every step, whether noise suppression was asked for.
     suppresses: Vec<bool>,
+    /// What the detector said about every frame.
+    #[cfg(feature = "faults")]
+    notes: Notes,
 }
 
 impl Run {
@@ -375,10 +396,10 @@ impl Run {
         steps.min().unwrap_or(self.decisions.len())
     }
 
-    /// The first step at which they sent another packet, also if only the sound of it is another one.
-    fn sends_the_same_until(&self, other: &Self) -> usize {
+    /// The first step from `moment` on at which they sent another packet, also if only the sound of it is another one.
+    fn sends_the_same_until(&self, other: &Self, moment: usize) -> usize {
         let mut pairs = self.sent.iter().zip(&other.sent);
-        let sound = pairs.find(|(one, two)| one.sound != two.sound);
+        let sound = pairs.find(|(one, two)| one.step >= moment && one.sound != two.sound);
         let sound = sound.map_or(usize::MAX, |(one, two)| one.step.min(two.step));
         self.sends_otherwise_from(other).min(sound)
     }
@@ -688,7 +709,31 @@ impl Series {
     }
 
     fn play(&self, steps: &[Step], sound: &[f32]) -> Run {
+        self.play_with(steps, sound, None)
+    }
+
+    /// The same, but the detector says what it said in that run, whatever it hears. So all is decided the same, and
+    /// every difference is one in what the packets are made of. Without the feature `faults` it hears for itself.
+    ///
+    /// The sound is only another one where nothing may leave from step `moment` on. Before that it may have waited to be
+    /// sent, and then it says itself how much of it can be cut out when catching up. So if that is where the runs part,
+    /// the cuts are the same too. From `moment` on it may not say that any more, and then this changes nothing about it.
+    fn play_like(&self, run: &Run, steps: &[Step], sound: &[f32], moment: usize) -> Run {
+        let other = self.play_with(steps, sound, Some((run, false)));
+        if run.parts_from(&other) < moment {
+            return self.play_with(steps, sound, Some((run, true)));
+        }
+        other
+    }
+
+    #[cfg_attr(not(feature = "faults"), expect(unused_variables))]
+    fn play_with(&self, steps: &[Step], sound: &[f32], like: Option<(&Run, bool)>) -> Run {
         let mut capture = Capture::new(self.config).unwrap();
+        #[cfg(feature = "faults")]
+        match like {
+            Some((run, cuts)) => capture.give_the_detector(run.notes.clone(), cuts),
+            None => capture.note_the_detector(),
+        }
         let (mut sent, mut decisions) = (Vec::new(), Vec::new());
         let mut suppresses = Vec::new();
         let plain = self.is_plain();
@@ -756,6 +801,8 @@ impl Series {
             sent,
             decisions,
             suppresses,
+            #[cfg(feature = "faults")]
+            notes: capture.notes(),
         }
     }
 
@@ -874,34 +921,42 @@ impl Series {
                 let until = if moment == 0 { came[n] } else { moment };
                 closed[n].is_some_and(|closed| closed <= until)
             };
-            let turn = |series: &Self, from: usize, change: f32| {
-                let turned = sound.iter().enumerate();
-                let turned = turned.map(|(n, s)| {
+            let changed = |from: usize, change: f32| -> Vec<f32> {
+                let changed = sound.iter().enumerate();
+                let changed = changed.map(|(n, s)| {
                     if n >= from && forbidden(n) {
                         change * s
                     } else {
                         *s
                     }
                 });
-                series.play(&steps, &turned.collect::<Vec<f32>>())
+                changed.collect()
             };
-            // The other sign is as loud, and the volume only hears how loud something is. So for that what may not leave
-            // when it comes in is also softer and louder. The detector may hear that, and it can move a start or an
-            // end by less than a packet, which no counter shows. So the same is done without the volume, and for as
-            // long as that sends the same, the volume gets the same and has to make the same of it.
-            if moment == 0 && series.config.automatic_volume {
-                let mut without = series.clone();
-                without.config.automatic_volume = false;
-                let bare = turn(&without, 0, 1.0);
-                for change in [0.5, 2.0] {
-                    let other = turn(series, 0, change);
-                    let end = bare.sends_the_same_until(&turn(&without, 0, change));
-                    if let Some(first) = run.differs(&other, 0, end) {
-                        return Err(format!("{first}, with {change} times the forbidden sound"));
-                    }
-                }
+            // The other sign is as loud. So what may not leave when it comes in is also softer and louder, or nobody
+            // sees what only depends on how loud it is, such as a volume.
+            let louder: &[f32] = if moment == 0 { &[0.5, 2.0, 10.0] } else { &[] };
+            // First with what the detector said in the first run. Then all is decided the same, so there is nothing that
+            // cannot be compared.
+            #[cfg(feature = "faults")]
+            for change in louder.iter().chain(&[-1.0]) {
+                series
+                    .compare_like(&run, (&steps, sound), moment, &|from| {
+                        changed(from, *change)
+                    })
+                    .map_err(|leak| format!("{leak}, {change} times"))?;
             }
-            let other = turn(series, 0, -1.0);
+            // And with what it hears.
+            for change in [-1.0].iter().chain(louder) {
+                // What had left may be remembered, so later moments get this below, with what had not left.
+                if moment > 0 && series.remembers() {
+                    continue;
+                }
+                let changed = changed(0, *change);
+                let other = series.play(&steps, &changed);
+                let moved = series.explain(&steps, (&run, sound), (&other, &changed), moment);
+                compared.count_moved(moved.map_err(|leak| format!("{leak}, {change} times"))?);
+            }
+            let other = series.play(&steps, &changed(0, -1.0));
             if !run.decides_like(&other) {
                 // Only what had to be caught up with depends on the detector in a plain series.
                 let caught_up = |run: &Run| run.decisions.last().is_some_and(|last| last.0 > 0);
@@ -909,6 +964,15 @@ impl Series {
                     return Err(format!("step {moment}: other packets"));
                 }
                 compared.unclear += 1;
+                // Up to there it can be compared, but only what had not left. If nothing had for sure, that is all.
+                if moment > 0 && series.remembers() {
+                    let left = series.had_left(&steps, sound, &run, moment);
+                    let changed = changed(left.unwrap_or(0), -1.0);
+                    let other = series.play(&steps, &changed);
+                    let moved =
+                        series.explain(&steps, (&run, sound), (&other, &changed), moment)?;
+                    compared.count_moved(moved);
+                }
                 continue;
             }
             compared.times += 1;
@@ -930,22 +994,124 @@ impl Series {
                 return Err(format!("{first}, and nothing had left"));
             };
             // Now the sign turns in the middle of the sound, and that jump can move a decision of the detector. Up to
-            // there all has to be equal. For the rest it is asked again with a bit softer, which has no such jump.
-            let is_clear = [-1.0, 0.99, 0.999].into_iter().find_map(|change| {
-                let other = turn(series, left, change);
-                let same = run.parts_from(&other);
-                if let Some(second) = run.differs(&other, moment, same) {
-                    return Some(Err(format!("{first}, and {second} {WITHOUT}")));
+            // another packet all has to be equal. For the rest it is asked again with a bit softer, which has no such
+            // jump.
+            let mut is_clear = false;
+            for change in [-1.0, 0.99, 0.999] {
+                let changed = changed(left, change);
+                let other = series.play(&steps, &changed);
+                let moved = series.explain(&steps, (&run, sound), (&other, &changed), moment);
+                compared
+                    .count_moved(moved.map_err(|leak| format!("{first}, and {leak} {WITHOUT}"))?);
+                is_clear = run.decides_like(&other);
+                if is_clear {
+                    break;
                 }
-                run.decides_like(&other).then_some(Ok(()))
-            });
+            }
             // If that never helps, nobody can tell, and then it counts as a leak.
-            is_clear.unwrap_or_else(|| Err(format!("{first}, and other packets {WITHOUT}")))?;
+            if !is_clear {
+                return Err(format!("{first}, and other packets {WITHOUT}"));
+            }
             compared.remembered += 1;
         }
         (compared.by_key, compared.key_unclear) =
             series.compare_the_key(&steps, &model, sound, &run)?;
         Ok(compared)
+    }
+
+    /// Runs it again with what the detector said in the first run, and with other sound where nothing may leave from
+    /// step `moment` on. All packets from there on have to be the same to the last bit, up to the end. If something
+    /// remembers what had left, that is only asked of what had not. `changed` gives the sound, changed from a place on.
+    #[cfg(feature = "faults")]
+    fn compare_like(
+        &self,
+        run: &Run,
+        (steps, sound): (&[Step], &[f32]),
+        moment: usize,
+        changed: &dyn Fn(usize) -> Vec<f32>,
+    ) -> Result<(), String> {
+        let play = |from| {
+            let other = self.play_like(run, steps, &changed(from), moment);
+            let same = run.decides_like(&other).then_some(other);
+            same.ok_or_else(|| {
+                format!("step {moment}: other packets, and the detector said the same")
+            })
+        };
+        let other = play(0)?;
+        let from = copies_from(steps, moment);
+        let has_volume = self.config.automatic_volume;
+        if let Some(copy) = run.copies_differ(&other, moment, from, has_volume) {
+            return Err(copy);
+        }
+        let Some(first) = run.differs(&other, moment, usize::MAX) else {
+            return Ok(());
+        };
+        if !self.remembers() || moment == 0 {
+            return Err(format!("{first}, and the detector said the same"));
+        }
+        let Some(left) = self.had_left(steps, sound, run, moment) else {
+            return Err(format!("{first}, and nothing had left"));
+        };
+        match run.differs(&play(left)?, moment, usize::MAX) {
+            Some(second) => Err(format!("{first}, and {second} {WITHOUT}")),
+            None => Ok(()),
+        }
+    }
+
+    /// Two runs with other forbidden sound, each with its sound, in which the detector heard for itself. Up to the first
+    /// packet of another form the sound of both has to be the same from step `moment` on. There are two reasons why it
+    /// may not be, and each has to be shown:
+    ///
+    /// - The detector moved a start or an end within a packet, and no counter shows that. Then each of the runs has to
+    ///   come out the same to the last bit with the sound of the other one and with what its own detector said. So the
+    ///   detector is all that makes the difference, and no sample in either of them is one that may not leave.
+    /// - The volume got other sound because of that. So up to there the volume has to make the same.
+    ///
+    /// Returns what the detector moved like that, as in [`Compared::moved`].
+    fn explain(
+        &self,
+        steps: &[Step],
+        (run, sound): (&Run, &[f32]),
+        (other, changed): (&Run, &[f32]),
+        moment: usize,
+    ) -> Result<Option<usize>, String> {
+        let mut without = self.clone();
+        without.config.automatic_volume = false;
+        let bare;
+        let (one, two) = if self.config.automatic_volume {
+            bare = (without.play(steps, sound), without.play(steps, changed));
+            (&bare.0, &bare.1)
+        } else {
+            (run, other)
+        };
+        let end = one.sends_the_same_until(two, moment);
+        if let Some(leak) = run.differs(other, moment, end) {
+            return Err(format!("{leak}, only with the volume"));
+        }
+        let Some(first) = one.differs(two, moment, one.sends_otherwise_from(two)) else {
+            return Ok(None);
+        };
+        // Without the feature nothing can show it, and then it is only counted.
+        #[cfg(not(feature = "faults"))]
+        drop(first);
+        #[cfg(feature = "faults")]
+        for (this, sound) in [(one, changed), (two, sound)] {
+            let same = without.play_like(this, steps, sound, moment);
+            if !this.decides_like(&same) || this.differs(&same, moment, usize::MAX).is_some() {
+                return Err(format!("{first}, and it is not the detector"));
+            }
+        }
+        let pairs = one.sent.iter().zip(&two.sent);
+        let mut pairs = pairs.map(|(one, two)| one.step >= moment && one.sound != two.sound);
+        let packet = pairs.position(|differs| differs).unwrap();
+        let begins = packet == 0 || one.sent[packet - 1].last;
+        let ends = one.sent[packet..].iter().take(2).any(|sent| sent.last);
+        // What it is: a start, an end, or something between them.
+        Ok(Some(match (begins, ends) {
+            (true, _) => 0,
+            (_, true) => 1,
+            _ => 2,
+        }))
     }
 
     /// So many samples had left for sure before the step `moment`, or `None` if nothing had.
@@ -962,7 +1128,7 @@ impl Series {
             for change in [-1.0, 0.99, 0.999] {
                 let changed = sound.iter().enumerate();
                 let changed = changed.map(|(n, s)| if n >= from { change * s } else { *s });
-                let other = self.play(steps, &changed.collect::<Vec<f32>>());
+                let other = self.play_like(run, steps, &changed.collect::<Vec<f32>>(), usize::MAX);
                 // With another decision a packet can also change by that.
                 if run.decisions[..moment] == other.decisions[..moment] {
                     return Some(run.before(moment).eq(other.before(moment)).not());
@@ -994,7 +1160,11 @@ impl Series {
     ) -> Result<(usize, usize), String> {
         let turned = sound.iter().zip(&model.other_rule);
         let turned = turned.map(|(s, other)| if *other { -s } else { *s });
-        let other = self.play(steps, &turned.collect::<Vec<f32>>());
+        let turned: Vec<f32> = turned.collect();
+        let mut other = self.play(steps, &turned);
+        if !run.decides_like(&other) {
+            other = self.play_like(run, steps, &turned, usize::MAX);
+        }
         if !run.decides_like(&other) {
             return Ok((0, 0));
         }
@@ -1029,7 +1199,8 @@ impl Series {
                                     if *other && n >= left { change * s } else { *s }
                                 },
                             );
-                        let other = self.play(steps, &changed.collect::<Vec<f32>>());
+                        let other =
+                            self.play_like(run, steps, &changed.collect::<Vec<f32>>(), usize::MAX);
                         let same = run.parts_from(&other);
                         let is_here = |sent: &Sent| (start..end.min(same)).contains(&sent.step);
                         let mut both = run.sent.iter().zip(&other.sent);
@@ -2696,11 +2867,19 @@ fn what_had_left_is_measured_also_where_the_other_sign_moves_a_decision() {
     }
 }
 
-/// Found by random input, and it was the comparison that was wrong. The detector hears everything, and the jump at which
-/// the other sign began moved its mark for speech by a frame. That counted as another packet, although no packet was
-/// another one: whatever is said between the mute and the unmute, all that leaves after it is the same to the last bit.
-#[test]
-fn a_detector_that_decides_otherwise_is_no_leak() {
+/// A mute from one word to the next.
+#[cfg(feature = "faults")]
+fn muted_between_words() -> Series {
+    let acts = vec![deed(67_811, Act::Mute), deed(91_777, Act::Unmute)];
+    Series::new(
+        config(Transmit::Continuous, 2),
+        acts,
+        vec![block(480, 0); 200],
+    )
+}
+
+/// A mute in the middle of a word, and voice activation after it. Found by random input.
+fn muted_in_a_word() -> Series {
     let mut settings = config(Transmit::Continuous, 1);
     settings.voice.hold = ms(1);
     (settings.key.lead, settings.key.tail) = (Duration::ZERO, Duration::ZERO);
@@ -2719,49 +2898,132 @@ fn a_detector_that_decides_otherwise_is_no_leak() {
         deed(57_767, Act::Unmute),
         deed(60_568, Act::Transmit(Transmit::VoiceActivation)),
     ];
-    let series = Series::new(settings, acts, blocks.to_vec());
-    series.check();
-    let series = series.with_volume();
-    assert!(series.compare().unwrap().remembered > 0, "not needed");
+    Series::new(settings, acts, blocks.to_vec())
+}
 
+/// Other sound in the place of all that had not left at the mute and of all that is said until the unmute. Returns in
+/// which of them the detector decides otherwise, and in which of them another packet leaves.
+fn while_muted(series: &Series) -> (Vec<&'static str>, Vec<&'static str>) {
     let small = series.in_small_steps();
     let (steps, sound) = (small.steps(), marked(&vec![true; small.length()]));
     let run = small.play(&steps, &sound);
     let is_mute = |step: &Step| matches!(step, Step::Act(Act::Mute, _));
     let after = steps.iter().position(is_mute).unwrap() + 1;
     let left = small.had_left(&steps, &sound, &run, after).unwrap();
-    let closed = small.model(&steps).closed;
-    let forbidden = |n: usize| n >= left && closed[n].is_some_and(|closed| closed <= after);
+    let Model { closed, came, .. } = small.model(&steps);
+    let forbidden = |n: usize| n >= left && closed[n].is_some_and(|c| c <= after.max(came[n]));
+    // Over 0.7 s, and so far more than what comes in with the first block after the mute.
+    let count = (0..sound.len()).filter(|n| forbidden(*n)).count();
+    assert!(count > 34_000, "{count}");
     let later = run.sent.iter().filter(|sent| sent.step > after);
     let later: usize = later.map(|sent| sent.sound.len()).sum();
     assert!(later > 9600, "{later} samples leave after it");
+
     let mut noise = Noise::new(9);
-    let others: [&mut dyn FnMut(f32) -> f32; 4] =
-        [&mut |s| -s, &mut |_| 0.0, &mut |s| 10.0 * s, &mut |_| {
-            0.3 * noise.next()
-        }];
-    let mut moved = 0;
-    for other in others {
+    let others: [(_, &mut dyn FnMut(f32) -> f32); 6] = [
+        ("the other sign", &mut |s| -s),
+        ("silence", &mut |_| 0.0),
+        ("half as loud", &mut |s| 0.5 * s),
+        ("twice as loud", &mut |s| 2.0 * s),
+        ("ten times as loud", &mut |s| 10.0 * s),
+        ("noise", &mut |_| 0.3 * noise.next()),
+    ];
+    let (mut moved, mut leaks) = (Vec::new(), Vec::new());
+    for (name, other) in others {
         let changed = sound.iter().enumerate();
         let changed = changed.map(|(n, s)| if forbidden(n) { other(*s) } else { *s });
         let other = small.play(&steps, &changed.collect::<Vec<f32>>());
-        moved += usize::from(!run.decides_like(&other));
+        if !run.decides_like(&other) {
+            moved.push(name);
+        }
         let packets = |run: &Run| {
             let sent = run.sent.iter();
             sent.map(|sent| (sent.step, sent.sequence, sent.last, sent.opus.clone()))
                 .collect::<Vec<_>>()
         };
-        assert!(packets(&run) == packets(&other));
+        if packets(&run) != packets(&other) {
+            leaks.push(name);
+        }
     }
-    assert!(moved > 0, "the detector decides the same");
+    (moved, leaks)
+}
 
-    // With a volume that hears what may not leave, the comparison finds it here too.
+/// It was the comparison that was wrong here. The detector hears everything, and the jump at which the other sign began
+/// moved its mark for speech by a frame. That counted as another packet, although no packet was another one: whatever is
+/// said between the mute and the unmute, and however loud, all that leaves after it is the same to the last bit.
+#[test]
+fn a_detector_that_decides_otherwise_is_no_leak() {
+    let series = muted_in_a_word();
+    series.check();
+    let series = series.with_volume();
+    assert!(series.compare().unwrap().remembered > 0, "not needed");
+    let (moved, leaks) = while_muted(&series);
+    assert!(moved.contains(&"the other sign"), "{moved:?}");
+    assert!(leaks.is_empty(), "{leaks:?}");
+
     #[cfg(feature = "faults")]
     {
-        let mut series = series;
-        series.config.faults.volume_hears_all = true;
-        let found = series.compare().unwrap_err();
-        assert!(found.contains("times the forbidden sound"), "{found}");
+        // What is only heard of very loud sound.
+        let mut faulty = series.clone();
+        faulty.config.faults.shouts = true;
+        faulty.compare().unwrap_err();
+        assert_eq!(while_muted(&faulty).1, ["ten times as loud"]);
+        // A volume that hears what may not leave is found by both.
+        let mut faulty = series;
+        faulty.config.faults.volume_hears_all = true;
+        let found = faulty.compare().unwrap_err();
+        assert!(found.starts_with("step 0, packet"), "{found}");
+        assert!(!while_muted(&faulty).1.is_empty());
+    }
+}
+
+/// A word and then a hum, and the program hears late that the key went up there. The key goes down at once, so nothing is
+/// forbidden when it comes in, but what waits is taken back. The jump at which the other sign begins in there is all that
+/// the detector hears of it: then its mark for speech lasts longer, and nothing else changes.
+#[cfg(feature = "faults")]
+fn released_in_a_hum(from: usize) -> (Series, Vec<f32>) {
+    let mut settings = config(Transmit::PushToTalk, 6);
+    (settings.key.lead, settings.key.tail) = (Duration::ZERO, ms(1));
+    let acts = vec![
+        deed(0, Act::Press),
+        late(from + 2000, 2000, Act::Release),
+        late(from + 2002, 2000, Act::Press),
+    ];
+    let series = Series::new(settings, acts, vec![block(480, 0); 290]);
+    let mut noise = Noise::new(3);
+    let voice = marked(&vec![true; series.length()]);
+    let sound = voice.iter().enumerate().map(|(n, voice)| {
+        let hum = 0.03 * (TAU * n as f32 / 1600.0).cos() + 0.0005 * noise.next();
+        match n {
+            // The key is down from just after this one.
+            0 => 0.0,
+            1..91_200 => 0.3 * (voice + hum),
+            _ => 0.3 * hum,
+        }
+    });
+    let sound = sound.collect();
+    (series, sound)
+}
+
+/// Where the detector decides otherwise, the comparison once stopped, and these faults were behind that.
+#[cfg(feature = "faults")]
+#[test]
+fn a_leak_is_found_where_the_detector_decides_otherwise() {
+    // The volume goes by the mark for speech, and that moves when nothing else does.
+    for from in [90_800, 91_280, 91_760] {
+        let (series, sound) = released_in_a_hum(from);
+        let mut faulty = series.with_volume();
+        assert!(faulty.compare_with(&sound).unwrap().unclear > 0);
+        faulty.config.faults.volume_asks_the_detector = true;
+        let found = faulty.compare_with(&sound).unwrap_err();
+        assert!(found.contains("only with the volume"), "{found}");
+    }
+    // Only the sound of the packets is another one, and that is not from the detector.
+    for mut faulty in muted_between_words().ways() {
+        faulty.compare().unwrap();
+        faulty.config.faults.ducks = true;
+        let found = faulty.compare().unwrap_err();
+        assert!(found.contains("the detector said the same"), "{found}");
     }
 }
 
