@@ -955,7 +955,11 @@ impl View {
     fn select(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.chat.menu = None;
         let grain = Grain::of(event.click_count);
-        let found = self.chat.drawn.at(event.position, grain == Grain::Letter);
+        let found = if grain == Grain::Letter {
+            self.chat.drawn.at(event.position, true)
+        } else {
+            self.chat.drawn.inside(event.position)
+        };
         let line = found.and_then(|(number, at)| Some((self.chat.line(number)?.1, at)));
         let Some((line, at)) = line else {
             self.chat.selection.clear();
@@ -974,14 +978,11 @@ impl View {
         cx.notify();
     }
 
-    /// While somebody selects, the mouse counts everywhere, also outside of the window.
+    /// While somebody selects, the mouse counts everywhere, also outside of the window. It can move and go up before the
+    /// next picture, so this always listens.
     fn follow_mouse(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let drags = self.chat.selection.drags;
         let view = cx.entity().downgrade();
         let paint = move |_, (), window: &mut Window, _: &mut App| {
-            if !drags {
-                return;
-            }
             let moves = view.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                 if phase.bubble() {
@@ -1000,11 +1001,14 @@ impl View {
     }
 
     fn drag(&mut self, to: Point<Pixels>, is_down: bool, cx: &mut Context<Self>) {
-        if self.chat.selection.drags && is_down {
+        if !self.chat.selection.drags {
+            return;
+        }
+        if is_down {
             self.chat.mouse = to;
             self.chat.select_to_mouse();
         }
-        self.chat.selection.drags &= is_down;
+        self.chat.selection.drags = is_down;
         cx.notify();
     }
 
@@ -1037,7 +1041,7 @@ impl View {
 
     /// A right click on what is selected, or on a message that then is.
     fn offer_copy(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let found = self.chat.drawn.at(event.position, false);
+        let found = self.chat.drawn.inside(event.position);
         let found = found.and_then(|(number, at)| Some((self.chat.line(number)?, at)));
         let is_in = |marked: Marked| {
             found.as_ref().is_some_and(|((row, line), at)| {

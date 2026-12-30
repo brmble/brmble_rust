@@ -208,8 +208,8 @@ impl Drawn {
         ))
     }
 
-    /// The line and the place in its text for this place on the screen. Between two texts it is the end of the one above
-    /// it. With `nearest` it is the closest gap between two letters, and otherwise the letter itself.
+    /// The line and the place in its text for this place on the screen, for a drag. Between two texts it is the end of
+    /// the one above it. With `nearest` it is the closest gap between two letters, and otherwise the letter itself.
     pub fn at(&self, position: Point<Pixels>, nearest: bool) -> Option<(u64, usize)> {
         let drawn = self.0.borrow();
         let mut found = None;
@@ -218,22 +218,49 @@ impl Drawn {
             if position.y < bounds.top() {
                 return found.or(Some((*line, 0)));
             }
-            if position.y <= bounds.bottom() {
+            if position.y < bounds.bottom() {
                 return Some((*line, letter(layout, position, nearest)));
             }
             found = Some((*line, layout.len()));
         }
         found
     }
+
+    /// The letter at this place, for what takes a whole word or message. Beside a text there is none: what stands above
+    /// it can be of somebody else.
+    pub fn inside(&self, position: Point<Pixels>) -> Option<(u64, usize)> {
+        let drawn = self.0.borrow();
+        let mut drawn = drawn.iter();
+        let (line, layout) = drawn.find(|(_, layout)| {
+            let bounds = layout.bounds();
+            let is_in = |from, to, at| from <= at && at < to;
+            is_in(bounds.top(), bounds.bottom(), position.y)
+                && is_in(bounds.left(), bounds.right(), position.x)
+        })?;
+        Some((*line, letter(layout, position, false)))
+    }
 }
 
-fn letter(layout: &TextLayout, position: Point<Pixels>, nearest: bool) -> usize {
+/// `position` is between the top and the bottom of this text.
+fn letter(layout: &TextLayout, mut position: Point<Pixels>, nearest: bool) -> usize {
+    let (bounds, height) = (layout.bounds(), layout.line_height());
+    // GPUI takes the edge between two lines for the start of the one above it. The middle of a line is always in it.
+    let row = ((position.y - bounds.top()) / height).floor();
+    position.y = bounds.top() + height * (row + 0.5);
+    let text = layout.text();
     let at = match layout.index_for_position(position) {
         Ok(at) => at,
-        // Right of the end of a line.
-        Err(at) => return at.min(layout.len()),
+        // Left or right of a line.
+        Err(at) => {
+            let at = at.min(text.len());
+            let is_right = position.x >= bounds.left();
+            return if is_right && !nearest {
+                last_letter(&text, at)
+            } else {
+                at
+            };
+        }
     };
-    let text = layout.text();
     let Some(letter) = text.get(at..).and_then(|rest| rest.graphemes(true).next()) else {
         return at;
     };
@@ -251,6 +278,15 @@ fn letter(layout: &TextLayout, position: Point<Pixels>, nearest: bool) -> usize 
         }
         _ => at,
     }
+}
+
+/// The last letter that somebody can see in the line that ends here. `end` itself if there is none.
+fn last_letter(text: &str, end: usize) -> usize {
+    let line = text.get(..end).unwrap_or_default();
+    let line = line.trim_end_matches(|letter: char| letter != '\n' && letter.is_whitespace());
+    let last = line.grapheme_indices(true).next_back();
+    let last = last.filter(|(_, letter)| !letter.ends_with('\n'));
+    last.map_or(end, |(start, _)| start)
 }
 
 #[cfg(test)]

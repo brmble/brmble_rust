@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use brmble_client::chat as service;
 use brmble_client::{Author, ReceivedText, TextFrom, TextPlace};
-use gpui::{ClipboardItem, Pixels, Point};
+use gpui::{ClipboardItem, MouseMoveEvent, Pixels, PlatformInput, Point};
 
 use super::*;
 use crate::chat::{Chat, Keeper};
@@ -39,6 +39,10 @@ impl<'a> Desk<'a> {
     }
 
     fn hears(&mut self, place: TextPlace, text: &str) {
+        self.hears_with(place, text, 0);
+    }
+
+    fn hears_with(&mut self, place: TextPlace, text: &str, pictures: u32) {
         self.chat().receive(ReceivedText {
             from: TextFrom::User(Author {
                 session: 1,
@@ -47,7 +51,7 @@ impl<'a> Desk<'a> {
             }),
             place,
             text: text.into(),
-            pictures: 0,
+            pictures,
             cut: false,
         });
     }
@@ -374,6 +378,109 @@ fn a_right_click_offers_to_copy(cx: &mut TestAppContext) {
     right(&mut desk, 1, 1);
     desk.keys("escape");
     assert!(!desk.has("chat-copy"));
+}
+
+/// A picture has no text, and what stands above it is of somebody else.
+#[gpui::test]
+fn a_message_without_text_gives_nothing(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(&["Meet me at the old bridge"], cx);
+    desk.hears_with(TextPlace::Channel(HERE), "", 1);
+    desk.hears(TextPlace::Channel(HERE), "Fine");
+    desk.goes_on();
+    let (above, below) = (desk.letter(1, 3), desk.letter(3, 0));
+    let between = point(above.x, above.y + (below.y - above.y) / 2.);
+    desk.down(between, MouseButton::Right, 1, false);
+    desk.up(between, MouseButton::Right);
+    assert!(!desk.has("chat-copy"));
+    assert_eq!(desk.copied(), None);
+    for clicks in [2, 3] {
+        desk.click(between, clicks);
+        assert_eq!(desk.copied(), None, "{clicks} clicks");
+    }
+    // A drag can start there.
+    desk.down(between, MouseButton::Left, 1, false);
+    desk.moves(below + point(px(30.), px(0.)));
+    desk.up(below, MouseButton::Left);
+    assert!(desk.copied().unwrap().starts_with('F'));
+}
+
+/// The mouse can go down, move and go up before the next picture.
+#[gpui::test]
+fn a_fast_drag_selects_too(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(&["Meet me at the old bridge"], cx);
+    let left = point(px(3.), px(0.));
+    let (from, to) = (desk.letter(1, 8) - left, desk.letter(1, 14) - left);
+    let button = MouseButton::Left;
+    desk.0.cx.update(|window, cx| {
+        let down = MouseDownEvent {
+            position: from,
+            button,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        };
+        let moves = MouseMoveEvent {
+            position: to,
+            pressed_button: Some(button),
+            ..MouseMoveEvent::default()
+        };
+        let up = MouseUpEvent {
+            position: to,
+            button,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        };
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        window.dispatch_event(PlatformInput::MouseMove(moves), cx);
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    });
+    assert_eq!(desk.copied().unwrap(), "at the");
+}
+
+#[gpui::test]
+fn two_clicks_beside_a_line_take_its_last_word(cx: &mut TestAppContext) {
+    let text = "Meet me\n\nat the old bridge  \nsoon";
+    let mut desk = Desk::new(&[text], cx);
+    let right = point(px(60.), px(0.));
+    let end = |desk: &mut Desk, word: &str| {
+        let at = text.find(word).unwrap() + word.len() - 1;
+        desk.letter(1, at) + right
+    };
+    for (line, word) in [("me", "me"), ("bridge", "bridge"), ("soon", "soon")] {
+        let place = end(&mut desk, line);
+        desk.click(place, 2);
+        assert_eq!(desk.copied().unwrap(), word);
+    }
+    // The start of a line stays in that line.
+    let place = desk.letter(1, text.find("at").unwrap());
+    desk.click(place, 2);
+    assert_eq!(desk.copied().unwrap(), "at");
+}
+
+/// The last pixel of a line belongs to that line.
+#[gpui::test]
+fn the_edge_of_a_line_is_not_its_start(cx: &mut TestAppContext) {
+    let text = "Meet me\nat the old bridge";
+    let mut desk = Desk::new(&[text], cx);
+    let left = point(px(3.), px(0.));
+    for (from, to, wanted) in [(0, 4, "Meet"), (8, 14, "at the")] {
+        let (from, to) = (desk.letter(1, from) - left, desk.letter(1, to) - left);
+        // A line has 22 pixels, and this is from its middle.
+        for down in [10.9, 11.] {
+            let to = to + point(px(0.), px(down));
+            desk.down(from, MouseButton::Left, 1, false);
+            desk.moves(to);
+            desk.up(to, MouseButton::Left);
+            let copied = desk.copied().unwrap_or_default();
+            let is_end = down == 11. && wanted == "at the";
+            let is_next = down == 11. && wanted == "Meet";
+            // Exactly on the edge the next line or the end begins, and never the start of the same line.
+            match (is_end, is_next) {
+                (true, _) => assert_eq!(copied, "at the old bridge"),
+                (_, true) => assert!(copied.starts_with("Meet me\nat"), "{copied}"),
+                _ => assert_eq!(copied, wanted),
+            }
+        }
+    }
 }
 
 /// Also when nobody told us that it went up.
