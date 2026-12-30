@@ -7,6 +7,10 @@ name: Test release
 # The job "sign" waits until somebody allows this one version. Every Brmble that is out there trusts what it signs, and
 # puts it in its own place. So the key is only in the environment "release", which is open for main alone. All steps, and
 # what to do if something goes wrong, are in .github/release/RELEASING.md.
+#
+# **Every job takes files by the number that the job before gave, and never by name.** A name can be deleted and uploaded
+# again by whatever runs in another job, and then it has another number. Without a number the action would take everything
+# there is, so each job looks at that first.
 on:
   workflow_dispatch:
   # Shows the zip after a change of the release itself, as an artifact of the run. This publishes nothing.
@@ -14,6 +18,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/release/**
+      - crates/brmble-app/installer/**
 
 permissions:
   contents: read
@@ -31,6 +36,8 @@ jobs:
       contents: read
       # For the question whether CI was green.
       actions: read
+    outputs:
+      release: ${{ steps.release.outputs.artifact-id }}
     steps:
       - name: Only main, and only after a green CI
         if: github.event_name == 'workflow_dispatch'
@@ -161,10 +168,84 @@ jobs:
           if ($app.ExitCode -ne 0) { throw "It ended with code $($app.ExitCode)" }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: release
         with:
           name: release
           path: out/
           if-no-files-found: error
+
+  # Makes Brmble-Setup.exe from the zip, and tries it for real. This runs a program of others before anybody allowed the
+  # release, so it has no secret and changes nothing: `sign` takes the zip of `build`, whatever happens here.
+  installer:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      setup: ${{ steps.setup.outputs.artifact-id }}
+      made-from: ${{ steps.make.outputs.made-from }}
+    steps:
+      - name: The number of each download
+        env:
+          RELEASE: ${{ needs.build.outputs.release }}
+        shell: bash
+        run: |
+          for number in "$RELEASE"; do
+            [[ "$number" =~ ^[0-9]+$ ]] || exit 1
+          done
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.release }}
+          merge-multiple: true
+          path: release
+
+      # This computer has an Inno Setup already, but which one can change every week.
+      - name: Make it
+        id: make
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $inno = 'innosetup-7.1.1-x64.exe'
+          $hash = '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0'
+          curl.exe -fsSLO --retry 5 --retry-all-errors "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/$inno"
+          if ((Get-FileHash $inno).Hash -ne $hash) { throw 'This is another Inno Setup' }
+          $place = "$env:RUNNER_TEMP\inno"
+          $run = Start-Process "./$inno" -PassThru -Wait `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/PORTABLE=1', "/DIR=`"$place`""
+          if ($run.ExitCode -ne 0) { throw "Inno Setup is not installed, code $($run.ExitCode)" }
+
+          $zip = "release/Brmble-$env:NAME.zip"
+          Expand-Archive $zip files
+          New-Item -ItemType Directory setup | Out-Null
+          # A warning is an error, because nobody reads the log of a good run.
+          & "$place/ISCC.exe" /Qp "/DSource=$PWD/files" "/O$PWD/setup" crates/brmble-app/installer/Brmble-Setup.iss 2>&1 |
+            Tee-Object -Variable said
+          if ($said -match 'Warning') { throw 'Inno Setup warns' }
+          $hash = (Get-FileHash setup/Brmble-Setup.exe).Hash.ToLower()
+          Set-Content -Path setup/Brmble-Setup.exe.sha256 -Value "$hash  Brmble-Setup.exe`n" -NoNewline
+          Get-ChildItem setup | Format-Table Length, Name -AutoSize
+          "made-from=$((Get-FileHash $zip).Hash.ToLower())" >> $env:GITHUB_OUTPUT
+
+      # Before it runs, so that this is what came out of Inno Setup. If a test fails, `publish` does not start.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: setup
+        with:
+          name: setup
+          path: setup/
+          if-no-files-found: error
+
+      - name: Install, repair and remove
+        run: |
+          New-Item -ItemType Directory logs | Out-Null
+          crates/brmble-app/installer/test.ps1 -Setup "$PWD/setup/Brmble-Setup.exe" -Files "$PWD/files" -Logs "$PWD/logs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: setup-logs
+          path: logs/
 
   # Only this job sees the key, and only in one step. It runs nothing of this repository, of a crate or of the job above,
   # and believes nothing that the job above says about the zip. The test crates/brmble-update/tests/release.rs runs the
@@ -176,10 +257,20 @@ jobs:
     timeout-minutes: 10
     environment: release
     permissions: {}
+    outputs:
+      signed: ${{ steps.signed.outputs.artifact-id }}
     steps:
+      - name: The number of each download
+        env:
+          RELEASE: ${{ needs.build.outputs.release }}
+        run: |
+          for number in "$RELEASE"; do
+            [[ "$number" =~ ^[0-9]+$ ]] || exit 1
+          done
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: release
+          artifact-ids: ${{ needs.build.outputs.release }}
+          merge-multiple: true
       - name: Sign
         env:
           KEY: ${{ secrets.UPDATE_KEY }}
@@ -204,6 +295,7 @@ jobs:
           } > "Brmble-$NAME.update"
           cat "Brmble-$NAME.update"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: signed
         with:
           name: signed
           path: Brmble-*.update
@@ -212,17 +304,28 @@ jobs:
   # The program that was built looks at what was signed, with the key that is in it. Then it starts as after an update.
   # If the two halves of the key do not belong together, nothing is published.
   verify:
-    needs: sign
+    needs: [build, sign]
     runs-on: windows-latest
     timeout-minutes: 10
     permissions: {}
     steps:
+      - name: The number of each download
+        env:
+          RELEASE: ${{ needs.build.outputs.release }}
+          SIGNED: ${{ needs.sign.outputs.signed }}
+        shell: bash
+        run: |
+          for number in "$RELEASE" "$SIGNED"; do
+            [[ "$number" =~ ^[0-9]+$ ]] || exit 1
+          done
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: release
+          artifact-ids: ${{ needs.build.outputs.release }}
+          merge-multiple: true
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: signed
+          artifact-ids: ${{ needs.sign.outputs.signed }}
+          merge-multiple: true
       - run: |
           $user = "$env:RUNNER_TEMP/user"
           New-Item -ItemType Directory "$user/Local/Brmble Voice", "$user/Roaming" | Out-Null
@@ -252,30 +355,51 @@ jobs:
   # Only this job can change something on GitHub. So it runs nothing of this repository or of a crate: it takes the
   # files of the jobs above and makes the release from them.
   publish:
-    needs: verify
+    needs: [build, installer, sign, verify]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - name: The number of each download
+        env:
+          RELEASE: ${{ needs.build.outputs.release }}
+          SIGNED: ${{ needs.sign.outputs.signed }}
+          SETUP: ${{ needs.installer.outputs.setup }}
+        run: |
+          for number in "$RELEASE" "$SIGNED" "$SETUP"; do
+            [[ "$number" =~ ^[0-9]+$ ]] || exit 1
+          done
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: release
+          artifact-ids: ${{ needs.build.outputs.release }}
+          merge-multiple: true
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: signed
+          artifact-ids: ${{ needs.sign.outputs.signed }}
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.installer.outputs.setup }}
+          merge-multiple: true
       # The test crates/brmble-update/tests/release.rs runs these lines too, with a GitHub that is not there.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MADE_FROM: ${{ needs.installer.outputs.made-from }}
         run: |
-          sha256sum --check "Brmble-$NAME.zip.sha256"
+          sha256sum --check "Brmble-$NAME.zip.sha256" Brmble-Setup.exe.sha256
           # The program checked the signature. This is about these files still being the same ones.
           hash=$(sha256sum < "Brmble-$NAME.zip" | cut -d ' ' -f 1)
           if ! grep -qx "sha256 $hash" "Brmble-$NAME.update" || ! grep -qx "version ${NAME#v}" "Brmble-$NAME.update"; then
             echo "::error::Brmble-$NAME.update is not about this zip"
+            exit 1
+          fi
+          # The job that made it says so. This finds a mix-up, and not a bad tool in that job.
+          if [ "$MADE_FROM" != "$hash" ]; then
+            echo "::error::Brmble-Setup.exe was made from another zip"
             exit 1
           fi
           # The tag comes first, on the commit that was built. GitHub refuses this if the tag exists already.
@@ -284,7 +408,8 @@ jobs:
             exit 1
           fi
           if ! gh release create "$NAME" --verify-tag --prerelease --title "Brmble $NAME" \
-            --notes-file README.txt "Brmble-$NAME.zip" "Brmble-$NAME.zip.sha256" "Brmble-$NAME.update"; then
+            --notes-file README.txt Brmble-Setup.exe Brmble-Setup.exe.sha256 \
+            "Brmble-$NAME.zip" "Brmble-$NAME.zip.sha256" "Brmble-$NAME.update"; then
             echo "::error::The tag $NAME is there, but its release is not complete. Start a new run, which takes" \
               "the next number. Then delete this tag, and its release if there is one"
             exit 1
