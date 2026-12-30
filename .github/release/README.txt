@@ -76,7 +76,8 @@ What does not work yet
 - Starting a private message. You can answer one: click "Answer" below it. Only that person gets what you write, until
   you click "Write to" with the name of the channel. You cannot answer somebody who left or has no certificate.
   Private messages from people with the old Brmble can be missing, above all if you took your old account along.
-- Pictures, answers to one message, and changing or deleting what you sent. A message has one line.
+- Pictures and other files. When somebody sends one, the chat only says so, with the name of the file behind it.
+- Answers to one message, and changing or deleting what you sent. A message has one line.
 - Screen share, and everything else of the old Brmble that is not in the list above.
 - Removing echo. Use a headset, or others can hear themselves.
 - Setting your volume by itself, as Mumble does. So others can hear you softer than in Mumble.

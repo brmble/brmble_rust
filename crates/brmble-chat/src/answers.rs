@@ -215,10 +215,55 @@ impl fmt::Debug for Author {
     }
 }
 
+/// Something that somebody sent with a message or in place of it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Attachment {
+    pub kind: Attached,
+    /// What the sender calls it, on one line. It can say anything, also something false.
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attached {
+    Picture,
+    Video,
+    Sound,
+    File,
+}
+
+impl Attached {
+    fn of(kind: Option<&str>) -> Option<Self> {
+        Some(match kind? {
+            "m.image" => Self::Picture,
+            "m.video" => Self::Video,
+            "m.audio" => Self::Sound,
+            "m.file" => Self::File,
+            _ => return None,
+        })
+    }
+
+    /// That somebody sent it, in our words.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Picture => "Sent a picture, which this version does not show",
+            Self::Video => "Sent a video, which this version does not show",
+            Self::Sound => "Sent a sound, which this version does not play",
+            Self::File => "Sent a file, which this version does not open",
+        }
+    }
+}
+
+impl fmt::Debug for Attachment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Attachment").field(&self.kind).finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum What {
     Message {
         text: Plain,
+        file: Option<Attachment>,
         reply_to: Option<String>,
     },
     /// Another text for an older message.
@@ -276,6 +321,8 @@ struct RawEvent {
 #[serde(default)]
 struct Content {
     body: Loose<String>,
+    msgtype: Loose<String>,
+    filename: Loose<String>,
     displayname: Loose<String>,
     membership: Loose<String>,
     redacts: Loose<String>,
@@ -290,6 +337,8 @@ struct Content {
 #[derive(Deserialize)]
 struct NewContent {
     body: String,
+    #[serde(default)]
+    msgtype: Loose<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -340,7 +389,12 @@ impl Event {
                 let relation = content.relates.0.unwrap_or_default();
                 let target = event_id(relation.event_id.0);
                 let is_edit = relation.rel_type.0.as_deref() == Some("m.replace");
-                match (content.body.0, content.new.0, target) {
+                let kind = Attached::of(content.msgtype.0.as_deref());
+                // The text of a new file would be its name.
+                let is_text = |new: &NewContent| Attached::of(new.msgtype.0.as_deref()).is_none();
+                // Also without a name it was sent.
+                let body = content.body.0.or(kind.map(|_| String::new()));
+                match (body, content.new.0.filter(is_text), target) {
                     (_, Some(new), Some(of)) if is_edit => What::Edit {
                         of,
                         text: Plain::of(&new.body),
@@ -362,8 +416,21 @@ impl Event {
                         if reply_to.is_some() {
                             body = without_quote(body);
                         }
+                        // The body of a file is its name, or words that go with it if the name stands elsewhere.
+                        let filename = content.filename.0;
+                        let filename = filename.filter(|name| text::name(name).is_some());
+                        let words = filename.as_ref().filter(|filename| *filename != body);
+                        let text = match (kind, words) {
+                            (Some(_), None) => Plain::default(),
+                            _ => Plain::of(body),
+                        };
+                        let file = kind.map(|kind| Attachment {
+                            kind,
+                            name: text::name(filename.as_deref().unwrap_or(body)),
+                        });
                         What::Message {
-                            text: Plain::of(body),
+                            text,
+                            file,
                             reply_to,
                         }
                     }
@@ -585,5 +652,145 @@ impl Page {
             before: before.filter(|end| is_token(end)),
             names: names(answer.state.0, bot),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const BOT: &str = "@brmble:a.test";
+
+    fn message(sender: &str, content: Value) -> What {
+        let event = json!({
+            "event_id": "$1", "type": "m.room.message", "sender": sender, "content": content,
+        });
+        let raw = serde_json::value::to_raw_value(&event).unwrap();
+        Event::read(&raw, BOT).unwrap().what
+    }
+
+    /// The text, what it is, and its name.
+    fn parts(what: What) -> (String, Option<(Attached, Option<String>)>) {
+        let What::Message { text, file, .. } = what else {
+            panic!("{what:?}");
+        };
+        (text.text, file.map(|file| (file.kind, file.name)))
+    }
+
+    #[test]
+    fn the_name_of_a_file_is_not_what_somebody_typed() {
+        let sends = |sender, kind, body: &str| {
+            parts(message(sender, json!({ "msgtype": kind, "body": body })))
+        };
+        let file = |kind, name: &str| (String::new(), Some((kind, Some(name.to_owned()))));
+        let anna = "@anna:a.test";
+        for (kind, wanted) in [
+            ("m.image", Attached::Picture),
+            ("m.video", Attached::Video),
+            ("m.audio", Attached::Sound),
+            ("m.file", Attached::File),
+        ] {
+            assert_eq!(sends(anna, kind, "a b.png"), file(wanted, "a b.png"));
+        }
+        // The bridge puts the name of the person before it.
+        assert_eq!(
+            sends(BOT, "m.image", "[Rook]: image.png"),
+            file(Attached::Picture, "image.png")
+        );
+        // Whatever stands in it, it stays one short line.
+        let (text, name) = sends(
+            anna,
+            "m.image",
+            &format!("a\n\u{202e}b{}", "c".repeat(9000)),
+        );
+        let name = name.unwrap().1.unwrap();
+        assert!(
+            text.is_empty() && name.starts_with("a bccc") && name.len() == 100,
+            "{name}"
+        );
+        assert_eq!(
+            sends(anna, "m.image", " \n "),
+            (String::new(), Some((Attached::Picture, None)))
+        );
+        assert_eq!(
+            sends(anna, "m.text", "image.png"),
+            ("image.png".into(), None)
+        );
+        assert_eq!(
+            sends(anna, "m.notice", "image.png"),
+            ("image.png".into(), None)
+        );
+    }
+
+    #[test]
+    fn words_with_a_file_are_shown() {
+        let content = json!({ "msgtype": "m.image", "body": "look", "filename": "image.png" });
+        let picture = |name: &str| Some((Attached::Picture, Some(name.to_owned())));
+        assert_eq!(
+            parts(message("@anna:a.test", content)),
+            ("look".into(), picture("image.png"))
+        );
+        let content = json!({ "msgtype": "m.image", "body": "a.png", "filename": "a.png" });
+        assert_eq!(
+            parts(message("@anna:a.test", content)),
+            (String::new(), picture("a.png"))
+        );
+        // A text has no file, whatever it says.
+        let content = json!({ "msgtype": "m.text", "body": "look", "filename": "a.png" });
+        assert_eq!(
+            parts(message("@anna:a.test", content)),
+            ("look".into(), None)
+        );
+    }
+
+    #[test]
+    fn a_file_without_a_name_is_still_there() {
+        let picture = |name: Option<&str>| {
+            let file = (Attached::Picture, name.map(str::to_owned));
+            (String::new(), Some(file))
+        };
+        for content in [
+            json!({ "msgtype": "m.image" }),
+            json!({ "msgtype": "m.image", "body": 5 }),
+            json!({ "msgtype": "m.image", "body": "" }),
+        ] {
+            assert_eq!(parts(message("@anna:a.test", content)), picture(None));
+        }
+        for filename in [json!(""), json!(" "), json!("\u{202e}"), json!(5)] {
+            let content = json!({ "msgtype": "m.image", "body": "a.png", "filename": filename });
+            let parts = parts(message("@anna:a.test", content));
+            assert_eq!(parts, picture(Some("a.png")), "{filename}");
+        }
+        assert_eq!(
+            message("@anna:a.test", json!({ "msgtype": "m.text" })),
+            What::Other
+        );
+    }
+
+    #[test]
+    fn another_file_in_its_place_is_no_new_text() {
+        let edit = |kind: Value| {
+            let content = json!({
+                "msgtype": "m.text", "body": "* a.png",
+                "m.new_content": { "msgtype": kind, "body": "a.png" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$0" },
+            });
+            message("@anna:a.test", content)
+        };
+        assert_eq!(edit(json!("m.image")), What::Other);
+        for kind in [json!("m.text"), json!(5)] {
+            assert!(matches!(edit(kind), What::Edit { .. }));
+        }
+    }
+
+    #[test]
+    fn nobody_can_read_the_name_of_a_file_in_a_debug_line() {
+        let what = message(
+            "@anna:a.test",
+            json!({ "msgtype": "m.file", "body": "secret.txt" }),
+        );
+        let line = format!("{what:?}");
+        assert!(line.contains("File") && !line.contains("secret"), "{line}");
     }
 }

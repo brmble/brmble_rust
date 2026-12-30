@@ -14,7 +14,7 @@ mod room;
 mod text;
 mod welcome;
 
-pub use answers::Shape;
+pub use answers::{Attached, Attachment, Shape};
 pub use chat::{
     Chat, Conversation, Line, MAX_TEXT, NotSent, Outgoing, SendId, Sending, State, Stop, Stored,
 };

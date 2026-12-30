@@ -1106,6 +1106,7 @@ impl View {
         if line.is_edited {
             remarks.push("Changed later".to_owned());
         }
+        remarks.extend(line.file.as_ref().map(chat::sent));
         match &line.what {
             What::Away => small(
                 id,
@@ -1231,14 +1232,13 @@ fn message(
     remarks: &[String],
     remark_colour: u32,
 ) -> Part {
-    let mut all = match &at {
-        Some(at) => format!("{name}, {at}: {text}"),
-        None => format!("{name}: {text}"),
+    let words_and_remarks = std::iter::once(text).chain(remarks.iter().map(String::as_str));
+    let said: Vec<_> = words_and_remarks.filter(|it| !it.is_empty()).collect();
+    let said = said.join(". ");
+    let all = match &at {
+        Some(at) => format!("{name}, {at}: {said}"),
+        None => format!("{name}: {said}"),
     };
-    for remark in remarks {
-        all.push_str(". ");
-        all.push_str(remark);
-    }
     part(id.to_owned(), Role::ListItem, all)
         .py(px(6.))
         .flex()

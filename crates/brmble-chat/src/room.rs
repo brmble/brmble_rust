@@ -510,6 +510,7 @@ mod tests {
         let says = |id: &str, user: &str| {
             let what = What::Message {
                 text: plain(id),
+                file: None,
                 reply_to: None,
             };
             event(id, user, what)
@@ -561,6 +562,7 @@ mod tests {
             at: 1,
             what: What::Message {
                 text: text.clone(),
+                file: None,
                 reply_to: None,
             },
             transaction: None,

@@ -6,7 +6,7 @@ use std::mem;
 use std::time::Duration;
 
 use crate::Time;
-use crate::answers::{self, Event, Login, Page, Refusal, RoomNews, Shape, Sync, What};
+use crate::answers::{self, Attachment, Event, Login, Page, Refusal, RoomNews, Shape, Sync, What};
 use crate::request::{Request, Ticket, Transaction};
 use crate::room::{Entry, Room, Unread};
 use crate::text::Plain;
@@ -167,6 +167,8 @@ pub struct Line {
     pub is_ours: bool,
     /// `None` if it was deleted.
     pub text: Option<String>,
+    /// A picture or something else. Its name is not in the text.
+    pub file: Option<Attachment>,
     /// There was more, and it is left out.
     pub is_cut: bool,
     pub is_edited: bool,
@@ -540,9 +542,14 @@ impl Chat {
             return Vec::new();
         };
         let line = |(entry, text): (&Entry, Option<(&Plain, bool)>)| {
-            let (text, reply_to) = match &entry.what {
-                What::Deleted => (None, None),
-                What::Message { reply_to, .. } => (text, reply_to.clone()),
+            let (text, file, reply_to) = match &entry.what {
+                What::Deleted => (None, None, None),
+                What::Message { file, reply_to, .. } => {
+                    // Whoever puts words in the place of a file takes the file back.
+                    let is_edited = text.is_some_and(|(_, is_edited)| is_edited);
+                    let file = file.clone().filter(|_| !is_edited);
+                    (text, file, reply_to.clone())
+                }
                 _ => return None,
             };
             let user = entry.author.user.clone();
@@ -554,6 +561,7 @@ impl Chat {
                 is_ours: user.as_deref() == Some(&login.user),
                 user,
                 text: text.map(|(text, _)| text.text.clone()),
+                file,
                 is_cut: text.is_some_and(|(text, _)| text.cut),
                 is_edited: text.is_some_and(|(_, is_edited)| is_edited),
                 reply_to,

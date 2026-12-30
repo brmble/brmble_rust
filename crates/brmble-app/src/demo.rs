@@ -441,6 +441,7 @@ fn history() -> Chat {
             name: Some(name.into()),
             is_ours: name == "You",
             text: (number != 6).then(|| text.into()),
+            file: None,
             is_cut: false,
             is_edited: number == 8,
             reply_to: None,

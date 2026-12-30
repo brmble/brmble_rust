@@ -20,7 +20,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub use brmble_chat::{Api, Conversation, Line, MAX_TEXT, NotSent, Sending, State, Stop, Unread};
+pub use brmble_chat::{
+    Api, Attached, Attachment, Conversation, Line, MAX_TEXT, NotSent, Sending, State, Stop, Unread,
+};
 use brmble_chat::{Chat as Core, Request, SendId, Ticket, Transaction};
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::sync::mpsc;
