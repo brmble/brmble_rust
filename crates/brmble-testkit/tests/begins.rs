@@ -53,6 +53,9 @@ fn sound(numbers: &mut Numbers) -> Vec<f32> {
 }
 
 /// For each unmute: its sample, that of the mute after it, and how many samples of the sound after it did not leave.
+///
+/// Then the same unmutes once more, each with a mute within a block of the moment at which the program began to send. So the
+/// one or the other comes first, and a rule that decides a block too early or too late differs.
 fn table() -> String {
     let mut numbers = Numbers(7);
     let sound = sound(&mut numbers);
@@ -63,6 +66,37 @@ fn table() -> String {
         unmutes.push((at, until));
         at = until + numbers.between(4_800, 24_000);
     }
+    let mut table = String::from("unmute mute lost\n");
+    let left = first_packets(&sound, &unmutes);
+    write_rows(&mut table, &unmutes, &left);
+    let near = |((at, _), left): (&(usize, usize), &Option<Left>)| {
+        let until = left.as_ref()?.end + numbers.between(0, 961) - BLOCK;
+        Some((*at, until.max(at + 1)))
+    };
+    let unmutes: Vec<_> = unmutes.iter().zip(&left).filter_map(near).collect();
+    table.push('\n');
+    write_rows(&mut table, &unmutes, &first_packets(&sound, &unmutes));
+    table
+}
+
+/// The first packet after an unmute, in samples of the sound.
+struct Left {
+    /// Of its first sample, or 0 if that is from before the sound.
+    first: usize,
+    /// The end of the block with which it left.
+    end: usize,
+}
+
+fn write_rows(table: &mut String, unmutes: &[(usize, usize)], left: &[Option<Left>]) {
+    for ((at, until), left) in unmutes.iter().zip(left) {
+        let lost = left.as_ref().map_or("-".into(), |left| {
+            left.first.saturating_sub(*at).to_string()
+        });
+        let _ = writeln!(table, "{at} {until} {lost}");
+    }
+}
+
+fn first_packets(sound: &[f32], unmutes: &[(usize, usize)]) -> Vec<Option<Left>> {
     let start = WARM * BLOCK;
     let time =
         |sample: usize| Duration::from_nanos((sample as u64 * 1_000_000_000).div_ceil(48_000));
@@ -72,7 +106,7 @@ fn table() -> String {
     config.faults.keep_delay = true;
     let mut capture = Capture::new(config).unwrap();
     capture.mute(&mut |_| ());
-    let mut first = vec![None; unmutes.len()];
+    let mut left: Vec<_> = unmutes.iter().map(|_| None).collect();
     let mut commands = unmutes
         .iter()
         .enumerate()
@@ -91,9 +125,12 @@ fn table() -> String {
             now = unmute;
         }
         let mut send = |packet: Outgoing<'_>| {
-            if let Some(first) = now.map(|n| &mut first[n]) {
+            if let Some(left) = now.map(|n| &mut left[n]) {
                 let recorded = packet.recorded.as_nanos() as f64 * 48e3 / 1e9;
-                first.get_or_insert(recorded.round() as usize);
+                left.get_or_insert(Left {
+                    first: (recorded.round() as usize).saturating_sub(start),
+                    end: end - start,
+                });
             }
         };
         let input = Input {
@@ -105,14 +142,7 @@ fn table() -> String {
         };
         capture.push(&input, &mut send);
     }
-    let mut table = String::from("unmute mute lost\n");
-    for ((at, until), first) in unmutes.iter().zip(first) {
-        let lost = first.map_or("-".into(), |first| {
-            first.saturating_sub(start + at).to_string()
-        });
-        let _ = writeln!(table, "{at} {until} {lost}");
-    }
-    table
+    left
 }
 
 #[test]

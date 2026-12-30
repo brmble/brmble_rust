@@ -1,4 +1,4 @@
-"""The second session of mute recordings, by a plan that was fixed before the first of them. See harness/mute/README.md.
+"""A session of mute recordings, by a plan that was fixed before the first of them. See harness/mute/README.md.
 
 The recordings are made before the judge and the account are final. So this only records, looks at the signs that say
 whether the machine spoilt a recording, writes down the hash of every file, and shows nothing of what is in them. The
@@ -21,11 +21,13 @@ from .config import PATH as LIMITS
 from .config import limits
 from .signals import SR
 
-PLAN = mute_rig.FOLDER / "session2.json"
+# This is the third. What the second one was judged by is in the history of this file, and cannot open it any more.
+NUMBER, NAME = 3, "third"
+PLAN = mute_rig.FOLDER / f"session{NUMBER}.json"
 # The hash of every file that was recorded. It is committed right after the last recording, before the tools are final.
-FILES = mute_rig.FOLDER / "session2-files.json"
+FILES = mute_rig.FOLDER / f"session{NUMBER}-files.json"
 # The versions of the plan, the judge and the account that may open it. Made after the recordings.
-FROZEN = mute_rig.FOLDER / "session2-frozen.json"
+FROZEN = mute_rig.FOLDER / f"session{NUMBER}-frozen.json"
 SEALED, OPENED, BROKE_OFF = "sealed.json", "opened.json", "broke-off.txt"
 # Which recording each fault gets, as in the README. Two for 3 and 8: the machine spoilt those in the first session.
 FAULTS = {
@@ -39,7 +41,12 @@ FAULTS = {
     8: [("mute", "udp", 4), ("mute", "tunnel", 4)],
 }
 GIVEN = {"in.wav": "sound", "plan.txt": "commands", "trace.json": "network"}
-ABOUT = "The recordings of the second session, in this order. Fixed before the first one. See README.md."
+ABOUT = (
+    f"The recordings of the {NAME} session, in this order. Fixed before the first one. See README.md. The sentences "
+    "and the moments are those of the second session, because there is too little speech for others. The good program "
+    "is 4d19102 of main. Its code is that of the release v0.1.0-test.37 (6b766bd): only one line in CLAUDE.md is "
+    "between them."
+)
 RULE = (
     "A recording is invalid only by a sign about the machine: the load, a stall, blocks of another size, a "
     "program that stopped, a click or a file that is not there, a problem in the proxy, a listener that missed "
@@ -54,11 +61,14 @@ def _hash(data):
 
 
 def plan_hash():
+    """None before the plan is fixed."""
     # The same on every system, whatever git does with line ends there.
-    return _hash(PLAN.read_text(encoding="utf-8").encode())
+    return _hash(PLAN.read_text(encoding="utf-8").encode()) if PLAN.exists() else None
 
 
 def plan():
+    if not PLAN.exists():
+        raise rig.RigError(f"the {NAME} session has no plan yet: there is no {PLAN.name}")
     return json.loads(PLAN.read_text(encoding="utf-8"))
 
 
@@ -93,7 +103,7 @@ def write_plan(good, faults):
     recordings = []
     for program, (kind, route, number) in runs:
         folder = f"{program.replace(' ', '-')}/{kind}-{route}-{number}"
-        warm = round(random.Random(f"mute session 2/{folder}").uniform(2, 5), 3)
+        warm = round(random.Random(f"mute session {NUMBER}/{folder}").uniform(2, 5), 3)
         about = {"folder": folder, "program": program, "kind": kind, "route": route, "number": number, "warm": warm}
         recordings.append(about | _given(kind, route, number))
     made = {
@@ -311,6 +321,8 @@ def refuse_sealed(folder):
                 known.add(path)
                 if _hashes(path) != one["files"]:
                     raise rig.RigError(f"{one['folder']}/{one['try']} is not as it was recorded")
+    if plan_hash() is None:
+        return
     for path in folder.glob("**/run.json"):
         if path.parent not in known and json.loads(path.read_text()).get("tool") == plan_hash():
             raise rig.RigError(f"{path.parent} is by the plan of the session, and not in its folder")

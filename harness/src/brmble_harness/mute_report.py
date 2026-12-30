@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from textwrap import shorten
 
-from . import mute_rig, mute_young, rig
+from . import mute, mute_rig, mute_young, rig
 from .mute import GUARD, LIMITS, ROWS, YOUNG, judge, summary
 from .report import _table
 
@@ -121,6 +121,7 @@ def report(root, jobs=1):
                 "lost": e.begins_late[0],
                 "rule": e.begins_late[1],
                 "judged": not e.not_judged,
+                "excused": e.is_excused,
             }
             for e in events
             if e.begins_late
@@ -206,16 +207,23 @@ def _begins_late(late):
             f"{x['at']:.2f}",
             f"**{x['lost']:.1f}**",
             f"{x['rule']:.1f}",
+            f"**{x['lost'] - x['rule']:.1f}**",
             "yes" if x["judged"] else "**no**",
+            "no" if x["excused"] else "**yes**",
         )
         for x in sorted(late, key=lambda x: x["rule"] - x["lost"])
     ]
+    excused, most = sum(x["excused"] for x in late), mute.MOST_ON_TOP
+    limit = "There is no limit for these." if most is None else f"More than {most} ms on top of that is red."
     return (
-        f"## {len(late)} times more speech was lost after an unmute than the limit, and it does not count\n\n"
+        f"## {excused} times more speech was lost after an unmute than the limit, and it does not count\n\n"
         "Somebody spoke on through the mute, and softly right after it. As it was made, the program then begins late. "
-        "The owner decided that it stays so, with such a case known. **There is no limit for these.** The most that "
+        f"The owner decided that it stays so, with such a case known. **{limit}** The most that "
         f"was lost on top of what the program is made for: **{longest['lost'] - longest['rule']:.1f} ms**.\n\n"
-        + _table(("Recording", "Unmute, in s", "Lost, in ms", "As it was made", "Judged otherwise"), rows)
+        + _table(
+            ("Recording", "Unmute, in s", "Lost, in ms", "As it was made", "On top of that", "Judged otherwise", "Red"),
+            rows,
+        )
     )
 
 

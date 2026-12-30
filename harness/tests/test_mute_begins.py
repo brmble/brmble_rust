@@ -1,13 +1,14 @@
 """The rule by which the program begins again after an unmute, held against what the engine really does."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import made_up
 import numpy as np
 import pytest
 
-from brmble_harness import mute_begins, mute_report, mute_rig
+from brmble_harness import mute, mute_begins, mute_report, mute_rig
 from brmble_harness.mute import judge, summary
 from brmble_harness.signals import SR
 
@@ -39,26 +40,32 @@ def sound():
     return np.concatenate(parts)[: 240 * SR]
 
 
-def engine():
-    """What the engine did: (sample of the unmute, sample of the mute after it, what was lost or None)."""
-    for line in TABLE.read_text(encoding="utf-8").splitlines()[1:]:
+def engine(near=False):
+    """What the engine did: (sample of the unmute, sample of the mute after it, what was lost or None). `near` has the
+    same unmutes with a mute within 10 ms of the moment at which the engine began to send."""
+    far, close = TABLE.read_text(encoding="utf-8").removeprefix("unmute mute lost\n").split("\n\n")
+    for line in (close if near else far).splitlines():
         at, until, lost = line.split()
         yield int(at), int(until), None if lost == "-" else int(lost)
 
 
-def test_the_rule_is_the_one_of_the_engine():
-    """In 252 unmutes, if the parts of the noise begin where they do in the engine."""
-    blocks, over = mute_begins.heard(sound(), 0), 0
-    for at, until, lost in engine():
-        rule = mute_begins.lost_of(*blocks, at)
-        if lost is None:
-            # It was about to begin, and the mute came before it was sure.
-            assert rule is None or at + rule + 480 * 11 > until
-        else:
+@pytest.mark.parametrize("near", [False, True])
+def test_the_rule_is_the_one_of_the_engine(near):
+    """In 253 unmutes, if the parts of the noise begin where they do in the engine. And it is sure in the same block:
+    with a mute close to that, both or neither of them are in time."""
+    blocks, over, late = mute_begins.heard(sound(), 0), 0, 0
+    for at, until, lost in engine(near):
+        rule, sure = mute_begins.lost_of(*blocks, at), mute_begins.sure_at(*blocks, at)
+        # A mute counts before the block in which it comes.
+        in_time = sure is not None and blocks[0][sure] <= until
+        assert in_time == (lost is not None)
+        if in_time:
             # The engine counts in time, and that is good to one sample.
             assert abs(rule - lost) <= 1
             over += rule > 4800
-    assert over == 36
+        else:
+            late += sure is not None and blocks[0][sure] - until <= 480
+    assert (over > 10 and late > 100) if near else over == 36
 
 
 @pytest.mark.parametrize("earlier", [0, 137, 480 * 7 + 401])
@@ -173,7 +180,26 @@ def test_the_report_names_what_does_not_count(monkeypatch, tmp_path, more):
     text = mute_report.markdown(whole)
     assert "1 times more speech was lost after an unmute than the limit, and it does not count" in text
     assert f"**{more:.1f} ms**" in text and f"**{LATE + more:.1f}**" in text
+    assert f"| **{LATE + more:.1f}** | {LATE:.1f} | **{more:.1f}** | yes | no |" in text
     assert text.index("does not count") < text.index("## Mute while speaking")
+
+
+def test_there_is_no_upper_limit_before_the_owner_has_decided():
+    """This fails when there is one, so that the README and the plan say so too."""
+    assert mute.MOST_ON_TOP is None
+
+
+@pytest.mark.parametrize(("more", "red"), [(0, False), (19.9, False), (20, False), (20.1, True), (1000, True)])
+def test_an_upper_limit_would_count_what_is_on_top_of_the_rule(monkeypatch, tmp_path, more, red):
+    monkeypatch.setattr(mute, "MOST_ON_TOP", 20)
+    lost = 103.5 + more
+    event = replace(unmute(SOFT, LATE), values={"unmute_lost": lost}, begins_late=(lost, 103.5))
+    assert event.over == (["unmute_lost"] if red else [])
+    assert summary([event], {"unmute": 1})["verdict"] == ("red" if red else "green")
+    whole = report([event], monkeypatch, tmp_path)
+    text = mute_report.markdown(whole)
+    assert [x["excused"] for x in whole["begins_late"]] == [not red] and len(whole["over"]) == red
+    assert f"## {int(not red)} times more speech" in text and "More than 20 ms on top of that is red." in text
 
 
 def test_one_that_cannot_be_judged_is_named_as_well(monkeypatch, tmp_path):

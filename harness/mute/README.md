@@ -26,7 +26,7 @@ uv run harness mute --commit COMMIT                      # all 52 recordings, mo
 uv run harness mute --commit COMMIT --trial "why" --kind mute --route udp --number 1
 uv run harness mute-check DIR --jobs 2                   # the judge and the account again, on what is there
 uv run harness mute-starts --sent PROGRAM --count 60     # does their search find every start? See below
-uv run harness mute-session --record DIR                 # the second session, by its plan. It shows nothing of it
+uv run harness mute-session --record DIR                 # the third session, by its plan. It shows nothing of it
 ```
 
 With `--trial` the recordings count for nothing, and the report says so. Exit codes: 0 green, 1 red, 2 no verdict.
@@ -113,11 +113,11 @@ With voice activation, somebody who speaks on through a mute has to be noticed a
 
 **Everything else is red over 100 ms, as before.** A fault that loses speech where the voice was clear is still found, because the second writing does not have that fault.
 
-**Is it the same rule?** `crates/brmble-testkit/tests/begins.txt` has 253 unmutes with what the engine really does. The second writing says the same for all of them, and a test on each side fails if one of the two changes. It was also held against the recordings of both sessions, 400 unmutes, those in a silence too: in 397 it begins where the program did, within 1.5 ms (*measured*, with recordings that count for nothing any more, and with one place of the parts). For the unmute that made the second session red it says 103.5 ms, whatever the place of the parts, and that is what was measured there. For the same moment through the tunnel it says 11.4 ms, and that was measured there as well, because the blocks lie differently. In one of the other three the program lost 19.4 ms and the rule nothing or 19.4, by the place of the parts. In the last two nothing was lost.
+**Is it the same rule?** `crates/brmble-testkit/tests/begins.txt` has 253 unmutes with what the engine really does. 252 of these are in it once more, each with a mute within 10 ms of the moment at which the engine began to send, so that a block too early or too late shows. The second writing says the same for all of them, and a test on each side fails if one of the two changes. It was also held against the recordings of both sessions, 400 unmutes, those in a silence too: in 397 it begins where the program did, within 1.5 ms (*measured*, with recordings that count for nothing any more, and with one place of the parts). For the unmute that made the second session red it says 103.5 ms, whatever the place of the parts, and that is what was measured there. For the same moment through the tunnel it says 11.4 ms, and that was measured there as well, because the blocks lie differently. In one of the other three the program lost 19.4 ms and the rule nothing or 19.4, by the place of the parts. In the last two nothing was lost.
 
 **What it can hide:**
 
-- **There is no upper limit for such a case.** If the program loses 1 s there and the rule 103 ms, it is not red. The report and the verdict name every such case at the top, with what was lost, what the rule loses, and the difference.
+- **There is no upper limit for such a case.** If the program loses 1 s there and the rule 103 ms, it is not red. The report and the verdict name every such case at the top, with what was lost, what the rule loses, and the difference. `MOST_ON_TOP` in `mute.py` is the place for a limit, and is `None` as long as the owner has not decided.
 - If a fault moves the beginning by something else than whole blocks, the rule gets a wrong place of the blocks. Then it can say 103 ms where 95 would be right. That only matters where the voice is soft for about 0.1 s after the unmute.
 - With another choice than "Normal" for how strictly noise is kept out, the rule is another one. The talker of the recordings has "Normal".
 
@@ -515,6 +515,15 @@ The report counts the utterances with a changed bit, those that broke off, those
 - None of 16,025 missed still leaves room for 1 in about 5,300. In the smaller groups that is 1 in about 450 with a changed bit, and 1 in about 70 with something left out before the last packet (95%, *calculated*).
 - Only 9 utterances were cut off by the end of a scene, which is too few to say much about them. Of those in which the talker left, 1,995 have only one packet.
 - The report of this proof names a packet by its scene and by the number of the first packet in that scene, where the number of the utterance should be. The rows in its `report.json` have the right number, and the counts are not touched by it.
+
+## The third session
+
+**It is prepared. Its plan is not fixed, and nothing is recorded.** Two things are for the owner first: whether the same moments may be used again, and whether there is an upper limit for a late beginning. This is what is prepared. It is made as [the second one](#the-second-session): first the plan, then the recordings, then the frozen versions, then one verdict by the same three rules. What is different:
+
+- **The program is main at 4d19102.** Its code is that of the release `v0.1.0-test.37`. One line in `CLAUDE.md` is all that is between them.
+- **The sentences and the moments are those of the second session,** if the owner agrees. There is too little speech for a third set: a command needs a moment in a sentence that is at least 0.2 s from those before, and also with 0.1 s it is not enough for `mute` and `key` (*measured*). So the tools have seen these moments before, and both looser rules come from what was in them. The program is new, and so is where the blocks of the microphone lie at each command.
+- **The ten recordings of broken programs** are the same ones, with the eight faults put into the new program.
+- **The two looser rules** of [the limits](#the-limits) count here for the first time.
 
 ## What cannot be judged
 

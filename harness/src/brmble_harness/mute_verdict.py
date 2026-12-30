@@ -1,4 +1,4 @@
-"""The verdict over all recordings of the second session, by the three rules in harness/mute/README.md.
+"""The verdict over all recordings of a session by a plan, by the three rules in harness/mute/README.md.
 
 It lets the judge and the account look at the recordings of each program, once, and writes down the hash of every report
 that they give. Then it counts. It says nothing that is not in those reports.
@@ -105,13 +105,14 @@ def outcome(root, judged):
 
 def _named(r):
     """What counts as good since the owner decided so, with the outcome of the second session known."""
-    late, lines = r["begins_late"], []
+    late, lines = [x for x in r["begins_late"] if x["excused"]], []
     if late:
-        most, over = max(x["lost"] for x in late), max(x["lost"] - x["rule"] for x in late)
-        lines.append(
-            f"- Unmutes in the middle of a sentence that lost more than the limit: **{len(late)}**. The most was "
-            f"**{most:.1f} ms**, and at most {over:.1f} ms more than the program is made for."
-        )
+        lines.append(f"- Unmutes in the middle of a sentence that lost more than the limit: **{len(late)}**.")
+        for x in sorted(late, key=lambda x: x["rule"] - x["lost"]):
+            lines.append(
+                f"  - {x['recording']} at {x['at']:.2f} s: lost **{x['lost']:.1f} ms**. As it was made it loses "
+                f"{x['rule']:.1f}, so **{x['lost'] - x['rule']:.1f} ms** is on top of that."
+            )
     if r["another_start"]:
         lines.append(
             f"- Packets that could have begun a bit too early, with every bit the same: **{r['another_start']}**."
@@ -132,7 +133,7 @@ def markdown(r):
     for name, of in r["reports"].items():
         versions += [(f"report of {name}, {what}", f"`{value[:12]}`") for what, value in of.items()]
     parts = [
-        f"# The second session: {r['status']}",
+        f"# The {mute_session.NAME} session: {r['status']}",
         f"The judge says {r['judge']} about the good program, and the account {r['account']}.",
         _table(("Rule", "True"), rows),
         _named(r),

@@ -41,8 +41,14 @@ def lost(mic, at, first):
 
 def lost_of(ends, back, at):
     """The same, if it is known what is heard."""
+    sure = sure_at(ends, back, at)
+    return None if sure is None else max(0, int(ends[sure] - (back[sure] + 1) * FRAME) - at)
+
+
+def sure_at(ends, back, at):
+    """The number of the block after which the program is sure and begins to send, or None."""
     found = np.flatnonzero((ends > at) & (back >= 0))
-    return max(0, int(ends[found[0]] - (back[found[0]] + 1) * FRAME) - at) if len(found) else None
+    return int(found[0]) if len(found) else None
 
 
 def heard(mic, phase, part=0):

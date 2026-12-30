@@ -46,6 +46,9 @@ UNCLEAR = 0.09  # seconds
 # it must throw away. And there are few packets to go by. A fault could hide there, so these are also counted apart.
 YOUNG = 0.45
 LOUD = 20  # an event can be judged if the microphone is at most this many dB below its speech level around it
+# ms. An unmute that the program finds late as it was made is red as well if it loses this much more than the rule in
+# mute_begins.py does there. None: there is no such limit. Whether there is one is a decision of the owner.
+MOST_ON_TOP = None
 STEPS = 0.025  # seconds: the buffer of Mumble moves in steps of 10 ms, also in the middle of an utterance
 APART = 0.05  # seconds: the first and the last sound of Mumble can be so far from the packets, as its buffer moves
 
@@ -69,8 +72,8 @@ class Event:
     not_judged: str | None = None
     notes: list = field(default_factory=list)
     age: float | None = None  # seconds from the first packet of the utterance to the command that ends it
-    # Only if the owner lets an unmute lose more than the limit: what it lost, and what the rule in mute_begins.py loses
-    # there, in ms. It is named in the report, whatever else is known about it.
+    # Only if an unmute loses more than the limit, and the rule in mute_begins.py does so as well: what it lost, and
+    # what the rule loses there, in ms. The owner excused that. The report names it, whatever else is known about it.
     begins_late: tuple | None = None
 
     def limit(self, row):
@@ -81,7 +84,16 @@ class Event:
     @property
     def over(self):
         over = [row for row, value in self.values.items() if value > self.limit(row)]
-        return [row for row in over if row != "unmute_lost" or self.begins_late is None]
+        return [row for row in over if row != "unmute_lost" or not self.is_excused]
+
+    @property
+    def is_excused(self):
+        """See begins_late."""
+        if self.begins_late is None:
+            return False
+        lost, rule = self.begins_late
+        # It is lost in whole blocks, so the difference can be the limit itself, but for how a number is kept.
+        return MOST_ON_TOP is None or round(lost - rule, 3) <= MOST_ON_TOP
 
 
 def find_clicks(marks):
