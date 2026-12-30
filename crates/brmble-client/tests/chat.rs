@@ -302,7 +302,7 @@ fn after_the_websocket_was_away_the_rights_are_asked_again() {
 fn the_history_comes_once_at_the_start() {
     let server = FakeChat::start().unwrap();
     server.write(1, FRIEND, "hello");
-    server.hold(Some("/sync"));
+    server.hold_all(&["/sync", "/ws"]);
     let identity = Identity::create().unwrap();
     let chat = start(&server, &identity, None);
     let mut bench = Bench {
@@ -311,8 +311,13 @@ fn the_history_comes_once_at_the_start() {
         chat,
         news: Vec::new(),
     };
+    bench.until("the history is asked", |bench| {
+        bench.asked("/sync") == 1 && bench.asked("/ws") == 1
+    });
+    assert_eq!(bench.asked("/channel-access"), 1);
+    bench.server.hold(Some("/sync"));
     bench.until("the rights are asked again", |bench| {
-        bench.is_live() && bench.asked("/channel-access") == 2 && bench.server.held() == 1
+        bench.is_live() && bench.asked("/channel-access") == 2
     });
     bench.server.hold(None);
     bench.until("it is there", |bench| bench.texts() == ["hello"]);
@@ -332,9 +337,10 @@ fn the_server_can_send_little_at_once() {
         bench.server.write(1, FRIEND, &"a long story ".repeat(1200));
         bench.until("it arrives", |bench| bench.texts().len() == count);
     }
-    let windows = bench.server.windows();
-    assert_eq!(windows.len(), bench.server.asked().len());
-    assert!(windows.iter().all(|window| *window <= 8192), "{windows:?}");
+    let asked = bench.server.asked().into_iter();
+    let windows: Vec<_> = asked.map(|asked| asked.window).collect();
+    let is_small = |window: &Option<u32>| window.is_some_and(|window| window <= 8192);
+    assert!(windows.iter().all(is_small), "{windows:?}");
 }
 
 /// Each change of the rights makes a new question for news.

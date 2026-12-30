@@ -75,6 +75,8 @@ pub struct Asked {
     /// SHA-1 of the certificate of the user.
     pub identity: Option<[u8; 20]>,
     pub has_token: bool,
+    /// How much the client lets us send at once. `None` where we cannot know.
+    pub window: Option<u32>,
 }
 
 /// Somebody finished a handshake.
@@ -116,13 +118,12 @@ struct State {
     /// By user, and then by the other one: the number of their room.
     direct: BTreeMap<String, BTreeMap<String, u32>>,
     /// Requests with this in the path get no answer.
-    hold: Option<&'static str>,
+    hold: Vec<&'static str>,
     held: usize,
     asked: Vec<Asked>,
     /// Connections, also those without a handshake.
     knocks: usize,
     handshakes: Vec<Handshake>,
-    windows: Vec<u32>,
     /// Questions for news that wait for something new.
     waiting: usize,
     sockets: usize,
@@ -163,12 +164,11 @@ impl FakeChat {
             fault: None,
             account: None,
             direct: BTreeMap::new(),
-            hold: None,
+            hold: Vec::new(),
             held: 0,
             asked: Vec::new(),
             knocks: 0,
             handshakes: Vec::new(),
-            windows: Vec::new(),
             waiting: 0,
             sockets: 0,
             endless: Arc::default(),
@@ -237,7 +237,11 @@ impl FakeChat {
 
     /// Requests with this in the path get no answer from now on, until this is something else.
     pub fn hold(&self, part: Option<&'static str>) {
-        self.shared.lock().hold = part;
+        self.hold_all(part.as_slice());
+    }
+
+    pub fn hold_all(&self, parts: &[&'static str]) {
+        self.shared.lock().hold = parts.to_vec();
         self.shared.news.notify_waiters();
     }
 
@@ -351,11 +355,6 @@ impl FakeChat {
     /// One for each connection.
     pub fn handshakes(&self) -> Vec<Handshake> {
         self.shared.lock().handshakes.clone()
-    }
-
-    /// How much the client let us send at once, at each request. An error where we cannot know.
-    pub fn windows(&self) -> Vec<u32> {
-        self.shared.lock().windows.clone()
     }
 }
 
@@ -499,10 +498,7 @@ async fn serve(stream: TcpStream, shared: Arc<Shared>) {
         hash.as_ref().try_into().expect("SHA-1 has 20 bytes")
     });
     shared.lock().handshakes.push(Handshake { shown, identity });
-    let service = service_fn(move |request| {
-        shared.lock().windows.extend(line.window());
-        answer(request, identity, shared.clone())
-    });
+    let service = service_fn(move |request| answer(request, line, identity, shared.clone()));
     let connection = hyper::server::conn::http1::Builder::new()
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades();
@@ -548,6 +544,7 @@ fn reply(status: u16, body: impl Into<Bytes>) -> Response<Reply> {
 
 async fn answer(
     request: Request<Incoming>,
+    line: Line,
     identity: Option<[u8; 20]>,
     shared: Arc<Shared>,
 ) -> Result<Response<Reply>, Infallible> {
@@ -563,6 +560,7 @@ async fn answer(
             address: address.clone(),
             identity,
             has_token: token.is_some(),
+            window: line.window().ok(),
         });
         state.fault.clone().filter(|_| path != "/ws")
     };
@@ -570,7 +568,8 @@ async fn answer(
         let news = shared.news.notified();
         let mut news = std::pin::pin!(news);
         news.as_mut().enable();
-        if !shared.lock().hold.is_some_and(|part| path.contains(part)) {
+        let hold = shared.lock().hold.clone();
+        if !hold.iter().any(|part| path.contains(part)) {
             break;
         }
         let _held = Held::new(&shared);
