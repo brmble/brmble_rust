@@ -46,9 +46,9 @@ UNCLEAR = 0.09  # seconds
 # it must throw away. And there are few packets to go by. A fault could hide there, so these are also counted apart.
 YOUNG = 0.45
 LOUD = 20  # an event can be judged if the microphone is at most this many dB below its speech level around it
-# ms. An unmute that the program finds late as it was made is red as well if it loses this much more than the rule in
-# mute_begins.py does there. None: there is no such limit. Whether there is one is a decision of the owner.
-MOST_ON_TOP = None
+# ms. An unmute that the program finds late as it was made is red as well if it loses more than this on top of what the
+# rule in mute_begins.py loses there. The owner decided that on 2026-12-30, before the recordings of the third session.
+MOST_ON_TOP = 20
 STEPS = 0.025  # seconds: the buffer of Mumble moves in steps of 10 ms, also in the middle of an utterance
 APART = 0.05  # seconds: the first and the last sound of Mumble can be so far from the packets, as its buffer moves
 
@@ -89,7 +89,7 @@ class Event:
     @property
     def is_excused(self):
         """See begins_late."""
-        return self.begins_late is not None and (MOST_ON_TOP is None or self.on_top <= MOST_ON_TOP)
+        return self.begins_late is not None and self.on_top <= MOST_ON_TOP
 
     @property
     def on_top(self):

@@ -167,10 +167,9 @@ def report(events, monkeypatch, tmp_path):
     return mute_report.report(tmp_path)
 
 
-@pytest.mark.parametrize("more", [0, 1000])
+@pytest.mark.parametrize("more", [0, 20])
 def test_the_report_names_what_does_not_count(monkeypatch, tmp_path, more):
-    """Also a much larger loss than the rule explains does not count today, because only the owner sets a limit. So it
-    is at the top of the report, with how much it is on top."""
+    """At the top, with how much it is on top of the rule."""
     event = unmute(SOFT, LATE + more)
     assert event.over == []
     whole = report([event], monkeypatch, tmp_path)
@@ -178,20 +177,28 @@ def test_the_report_names_what_does_not_count(monkeypatch, tmp_path, more):
     assert named["recording"] == "mute-udp-1/try1" and named["judged"] and not whole["over"]
     assert (named["lost"], named["rule"]) == pytest.approx((LATE + more, LATE), abs=0.03)
     text = mute_report.markdown(whole)
-    assert "1 times more speech was lost after an unmute than the limit, and it does not count" in text
+    assert "1 times more speech was lost after an unmute than the limit, and 1 of them do not count" in text
     assert f"**{more:.2f} ms**" in text and f"**{LATE + more:.1f}**" in text
     assert f"| **{LATE + more:.1f}** | {LATE:.1f} | **{more:.2f}** | yes | no |" in text
-    assert text.index("does not count") < text.index("## Mute while speaking")
+    assert text.index("do not count") < text.index("## Mute while speaking")
 
 
-def test_there_is_no_upper_limit_before_the_owner_has_decided():
-    """This fails when there is one, so that the README and the plan say so too."""
-    assert mute.MOST_ON_TOP is None
+def test_the_upper_limit_is_the_one_of_the_owner():
+    assert mute.MOST_ON_TOP == 20
+
+
+@pytest.mark.parametrize(("more", "red"), [(0, False), (20, False), (30, True), (1000, True)])
+def test_a_program_that_begins_even_later_than_the_rule_is_red(monkeypatch, more, red):
+    """Through the whole judge, with a sound and packets. The rule says the same each time, and the program loses whole
+    blocks more, as a real one would."""
+    rule = round(LATE * SR / 1000)
+    monkeypatch.setattr(mute_begins, "lost", lambda mic, at, first: rule)
+    event = unmute(SOFT, LATE + more)
+    assert event.on_top == pytest.approx(more, abs=0.03) and event.over == (["unmute_lost"] if red else [])
 
 
 @pytest.mark.parametrize(("more", "red"), [(0, False), (19.9, False), (20, False), (20.1, True), (1000, True)])
-def test_an_upper_limit_would_count_what_is_on_top_of_the_rule(monkeypatch, tmp_path, more, red):
-    monkeypatch.setattr(mute, "MOST_ON_TOP", 20)
+def test_the_upper_limit_counts_what_is_on_top_of_the_rule(monkeypatch, tmp_path, more, red):
     lost = 103.5 + more
     event = replace(unmute(SOFT, LATE), values={"unmute_lost": lost}, begins_late=(lost, 103.5))
     assert event.over == (["unmute_lost"] if red else [])
@@ -199,7 +206,10 @@ def test_an_upper_limit_would_count_what_is_on_top_of_the_rule(monkeypatch, tmp_
     whole = report([event], monkeypatch, tmp_path)
     text = mute_report.markdown(whole)
     assert [x["excused"] for x in whole["begins_late"]] == [not red] and len(whole["over"]) == red
-    assert f"## {int(not red)} times more speech" in text and "More than 20 ms on top of that is red." in text
+    assert (
+        f"the limit, and {int(not red)} of them do not count" in text
+        and "More than 20 ms on top of that is red." in text
+    )
 
 
 @pytest.mark.parametrize(("samples", "red"), [(960, False), (961, True)])
@@ -207,7 +217,6 @@ def test_an_upper_limit_would_count_what_is_on_top_of_the_rule(monkeypatch, tmp_
 def test_a_click_that_is_late_by_a_part_of_a_sample_moves_no_limit(monkeypatch, tmp_path, late_ms, samples, red):
     """The rule is made up here, from the start and the command that it gets: with the real one the difference is always
     whole blocks, and never 961 samples."""
-    monkeypatch.setattr(mute, "MOST_ON_TOP", 20)
     monkeypatch.setattr(mute_begins, "lost", lambda mic, at, first: first - at - samples)
     event = unmute(SOFT, 125, late_ms=late_ms)
     assert event.on_top == 1000 * samples / SR and event.over == (["unmute_lost"] if red else [])
@@ -224,7 +233,7 @@ def test_one_that_cannot_be_judged_is_named_as_well(monkeypatch, tmp_path):
 
 def test_a_report_without_such_a_case_says_nothing_about_it(monkeypatch, tmp_path):
     whole = report([unmute(CLEAR, 0)], monkeypatch, tmp_path)
-    assert whole["begins_late"] == [] and "does not count" not in mute_report.markdown(whole)
+    assert whole["begins_late"] == [] and "do not count" not in mute_report.markdown(whole)
 
 
 def test_the_rule_is_a_part_of_the_version_of_the_judge(monkeypatch):

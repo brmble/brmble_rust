@@ -215,10 +215,11 @@ def _begins_late(late):
         )
         for x in sorted(late, key=lambda x: -x["on_top"])
     ]
-    excused, most = sum(x["excused"] for x in late), mute.MOST_ON_TOP
-    limit = "There is no limit for these." if most is None else f"More than {most} ms on top of that is red."
+    excused = sum(x["excused"] for x in late)
+    limit = f"More than {mute.MOST_ON_TOP} ms on top of that is red."
     return (
-        f"## {excused} times more speech was lost after an unmute than the limit, and it does not count\n\n"
+        f"## {len(late)} times more speech was lost after an unmute than the limit, "
+        f"and {excused} of them do not count\n\n"
         "Somebody spoke on through the mute, and softly right after it. As it was made, the program then begins late. "
         f"The owner decided that it stays so, with such a case known. **{limit}** The most that "
         f"was lost on top of what the program is made for: **{longest:.2f} ms**.\n\n"

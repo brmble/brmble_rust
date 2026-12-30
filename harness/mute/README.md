@@ -91,7 +91,7 @@ The owner decided about them on 2026-12-28, before any recording that counts. Th
 
 **Two rules became looser on 2026-12-30, after the red outcome of the second session was seen.** Both were chosen because of what was in it, and the owner knew that. **They turn nothing green that was red or unknown before**, and count for new recordings only. No number in the table changed.
 
-- An unmute in the middle of a sentence may lose more than 100 ms if the program was made so that it begins late there. [What that is, exactly](#an-unmute-in-the-middle-of-a-sentence).
+- An unmute in the middle of a sentence may lose more than 100 ms if the program was made so that it begins late there, but at most 20 ms more than it was made for. [What that is, exactly](#an-unmute-in-the-middle-of-a-sentence).
 - A packet that could have begun a bit too early, with every bit the same, counts as good. [The account](#the-account-for-new-recordings) names it.
 
 So one event over a limit makes a combination of kind and route red. At least 72 of its 80 mutes and 72 of its 80 unmutes have to be judged, or there is no verdict. The same goes for the 80 times down and up of the talk key. `changes` has 10 mutes and 10 unmutes on each route, and there 9 of each have to be judged.
@@ -117,7 +117,7 @@ With voice activation, somebody who speaks on through a mute has to be noticed a
 
 **What it can hide:**
 
-- **There is no upper limit for such a case.** If the program loses 1 s there and the rule 103 ms, it is not red. The report and the verdict name every such case at the top, with what was lost, what the rule loses, and the difference. `MOST_ON_TOP` in `mute.py` is the place for a limit, and is `None` as long as the owner has not decided.
+- **More than 20 ms on top of what the rule loses is red** (`MOST_ON_TOP` in `mute.py`). That is two blocks, and exactly two are allowed. So if the program loses 1 s there and the rule 103 ms, it is red. The owner decided that on 2026-12-30, before the recordings of the third session. Only one real case is known, with a difference of 0. The report and the verdict name every case that does not count at the top, with what was lost, what the rule loses, and the difference.
 - If a fault moves the beginning by something else than whole blocks, the rule gets a wrong place of the blocks. Then it can say 103 ms where 95 would be right. That only matters where the voice is soft for about 0.1 s after the unmute.
 - With another choice than "Normal" for how strictly noise is kept out, the rule is another one. The talker of the recordings has "Normal".
 
@@ -518,12 +518,12 @@ The report counts the utterances with a changed bit, those that broke off, those
 
 ## The third session
 
-**It is prepared. Its plan is not fixed, and nothing is recorded.** Two things are for the owner first: whether the same moments may be used again, and whether there is an upper limit for a late beginning. This is what is prepared. It is made as [the second one](#the-second-session): first the plan, then the recordings, then the frozen versions, then one verdict by the same three rules. What is different:
+**Its plan is fixed in [session3.json](session3.json) (`053706151cf7`), and nothing is recorded yet.** It is made as [the second one](#the-second-session): first the plan, then the recordings, then the frozen versions, then one verdict by the same three rules. What is different:
 
-- **The program is main at 4d19102.** Its code is that of the release `v0.1.0-test.37`. One line in `CLAUDE.md` is all that is between them.
-- **The sentences and the moments are those of the second session,** if the owner agrees. There is too little speech for a third set: a command needs a moment in a sentence that is at least 0.2 s from those before, and also with 0.1 s it is not enough for `mute` and `key` (*measured*). So the tools have seen these moments before, and both looser rules come from what was in them. The program is new, and so is where the blocks of the microphone lie at each command.
+- **The program is main at 4d19102.** Its code is that of the release `v0.1.0-test.37`. One line in `CLAUDE.md` is all that is between them. `main` went on after it. Until 8705d12 nothing changed on the way from the microphone to the network, except in faults for tests, which are off (*read*).
+- **The sentences and the moments are those of the second session.** The owner decided that on 2026-12-30. There is too little speech for a third set: a command needs a moment in a sentence that is at least 0.2 s from those before, and also with 0.1 s it is not enough for `mute` and `key` (*measured*). So the tools have seen these moments before, and both looser rules come from what was in them. The program is new, and so is where the blocks of the microphone lie at each command.
 - **The ten recordings of broken programs** are the same ones, with the eight faults put into the new program.
-- **The two looser rules** of [the limits](#the-limits) count here for the first time.
+- **The two looser rules** of [the limits](#the-limits) count here for the first time, and so does the limit of 20 ms for a late beginning.
 
 ## What cannot be judged
 
